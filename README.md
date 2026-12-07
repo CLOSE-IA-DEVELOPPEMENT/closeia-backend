@@ -54,6 +54,19 @@ Automated tests do not connect to MySQL.
 The dashboard reports only user and establishment data currently persisted by the API;
 it does not display placeholder document, conversation, or activity metrics.
 
+## Account settings
+
+- `GET /api/auth/me` returns the authenticated user's profile, assigned roles,
+  establishment, account status, sign-in dates, Google connection status, and a
+  boolean indicating whether a CloseIA password is configured. It never returns a
+  password or password hash.
+- `PATCH /api/auth/profile` updates only the authenticated user's first and last name.
+- `PATCH /api/auth/password` verifies the current password, updates its Argon2id hash,
+  revokes existing sessions, and returns a replacement web session. Google-managed
+  accounts change their password through Google Workspace instead.
+- Theme preference (`auto`, `light`, or `dark`) is stored locally by the frontend and
+  does not require an API endpoint or database migration.
+
 ## Compile and run the project
 
 ```bash

@@ -16,11 +16,15 @@ describe('AuthService password login', () => {
   const schools = { resolveFromEmail: jest.fn() };
   const users = {
     findByEmailWithPassword: jest.fn(),
+    findByIdWithPassword: jest.fn(),
+    updateOwnPasswordHash: jest.fn(),
+    getAccountProfile: jest.fn(),
+    updateOwnAccountProfile: jest.fn(),
     registerFailedLogin: jest.fn(),
     registerSuccessfulLogin: jest.fn(),
   };
   const roles = { getUserAccess: jest.fn() };
-  const sessions = { create: jest.fn() };
+  const sessions = { create: jest.fn(), revokeAll: jest.fn() };
   const jwt = { signAsync: jest.fn(), decode: jest.fn() };
 
   const user = (passwordHash: string): User =>
@@ -51,6 +55,7 @@ describe('AuthService password login', () => {
     });
     users.registerFailedLogin.mockResolvedValue(undefined);
     users.registerSuccessfulLogin.mockResolvedValue(undefined);
+    sessions.revokeAll.mockResolvedValue(undefined);
     sessions.create.mockResolvedValue(undefined);
     jwt.signAsync.mockResolvedValue('signed-jwt');
     jwt.decode.mockReturnValue({ exp: Math.floor(Date.now() / 1000) + 3600 });
@@ -126,5 +131,65 @@ describe('AuthService password login', () => {
       }),
     ).rejects.toBeInstanceOf(ForbiddenException);
     expect(users.registerSuccessfulLogin).not.toHaveBeenCalled();
+  });
+
+  it('returns account profile data without exposing a password hash', async () => {
+    const profile = {
+      id: 'user-id',
+      email: 'admin@school.example',
+      firstName: 'Admin',
+      lastName: 'School',
+      fullName: 'Admin School',
+      avatarUrl: null,
+      roles: [{ code: 'SCHOOL_ADMIN', name: 'Administrateur école' }],
+      school: { id: 'school-id', name: 'École test' },
+      status: UserStatus.ACTIVE,
+      createdAt: new Date('2026-01-01T00:00:00.000Z'),
+      lastLoginAt: null,
+      isGoogleConnected: true,
+      hasPassword: true,
+    };
+    users.getAccountProfile.mockResolvedValue(profile);
+
+    await expect(service.me('user-id')).resolves.toEqual(profile);
+    expect(JSON.stringify(profile)).not.toContain('passwordHash');
+  });
+
+  it('changes the password, revokes prior sessions, and creates a replacement session', async () => {
+    const passwordHash = await argon2.hash('Current-Admin-Password-2026');
+    const existing = user(passwordHash);
+    const updated = { ...existing, passwordHash: 'new-argon-hash', tokenVersion: 1 };
+    users.findByIdWithPassword.mockResolvedValue(existing);
+    users.updateOwnPasswordHash.mockResolvedValue(updated);
+    sessions.revokeAll.mockResolvedValue(undefined);
+
+    const result = await service.changeAccountPassword('user-id', {
+      currentPassword: 'Current-Admin-Password-2026',
+      newPassword: 'New-Admin-Password-2026',
+    });
+
+    expect(users.updateOwnPasswordHash).toHaveBeenCalledWith(
+      'user-id',
+      expect.any(String),
+    );
+    expect(sessions.revokeAll).toHaveBeenCalledWith('user-id', 'PASSWORD_CHANGED');
+    expect(result).toMatchObject({
+      accessToken: 'signed-jwt',
+      user: { email: 'admin@school.example' },
+    });
+  });
+
+  it('rejects a password change when the current password is incorrect', async () => {
+    const passwordHash = await argon2.hash('Current-Admin-Password-2026');
+    users.findByIdWithPassword.mockResolvedValue(user(passwordHash));
+
+    await expect(
+      service.changeAccountPassword('user-id', {
+        currentPassword: 'Incorrect-Admin-Password-2026',
+        newPassword: 'New-Admin-Password-2026',
+      }),
+    ).rejects.toThrow('Le mot de passe actuel est incorrect.');
+    expect(users.updateOwnPasswordHash).not.toHaveBeenCalled();
+    expect(sessions.revokeAll).not.toHaveBeenCalled();
   });
 });

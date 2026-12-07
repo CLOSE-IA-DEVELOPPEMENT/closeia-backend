@@ -45,6 +45,27 @@ export interface AdminUserView {
   welcomeEmailSent?: boolean;
 }
 
+export interface AccountProfileView {
+  id: string;
+  email: string;
+  firstName: string;
+  lastName: string;
+  fullName: string;
+  avatarUrl: string | null;
+  roles: { code: string; name: string }[];
+  school: { id: string; name: string } | null;
+  status: UserStatus;
+  createdAt: Date;
+  lastLoginAt: Date | null;
+  isGoogleConnected: boolean;
+  hasPassword: boolean;
+}
+
+export interface AccountNameUpdate {
+  firstName: string;
+  lastName: string;
+}
+
 export interface AdminUsersPage {
   data: AdminUserView[];
   meta: { total: number; page: number; limit: number; totalPages: number };
@@ -81,6 +102,62 @@ export class UsersService {
 
   findById(id: string): Promise<User | null> {
     return this.users.findOneBy({ id });
+  }
+
+  findByIdWithPassword(id: string): Promise<User | null> {
+    return this.users
+      .createQueryBuilder('user')
+      .addSelect('user.passwordHash')
+      .where('user.id = :id', { id })
+      .getOne();
+  }
+
+  async getAccountProfile(id: string): Promise<AccountProfileView> {
+    const user = await this.users
+      .createQueryBuilder('user')
+      .leftJoinAndSelect('user.school', 'school')
+      .leftJoinAndSelect('user.assignments', 'assignment')
+      .leftJoinAndSelect('assignment.role', 'role')
+      .addSelect('user.passwordHash')
+      .where('user.id = :id', { id })
+      .getOne();
+    if (!user) throw new NotFoundException('Compte introuvable.');
+
+    return {
+      id: user.id,
+      email: user.email,
+      firstName: user.firstName,
+      lastName: user.lastName,
+      fullName: `${user.firstName} ${user.lastName}`.trim(),
+      avatarUrl: user.avatarUrl,
+      roles: (user.assignments ?? []).map(({ role }) => ({
+        code: role.code,
+        name: role.name,
+      })),
+      school: user.school ? { id: user.school.id, name: user.school.name } : null,
+      status: user.status,
+      createdAt: user.createdAt,
+      lastLoginAt: user.lastLoginAt,
+      isGoogleConnected: Boolean(user.googleSub),
+      hasPassword: Boolean(user.passwordHash),
+    };
+  }
+
+  async updateOwnAccountProfile(id: string, update: AccountNameUpdate): Promise<AccountProfileView> {
+    const user = await this.users.findOneBy({ id });
+    if (!user) throw new NotFoundException('Compte introuvable.');
+    user.firstName = update.firstName;
+    user.lastName = update.lastName;
+    await this.users.save(user);
+    return this.getAccountProfile(id);
+  }
+
+  async updateOwnPasswordHash(id: string, passwordHash: string): Promise<User> {
+    const user = await this.findByIdWithPassword(id);
+    if (!user) throw new NotFoundException('Compte introuvable.');
+    user.passwordHash = passwordHash;
+    user.tokenVersion += 1;
+    return this.users.save(user);
   }
 
   /** Charge aussi le hash du mot de passe (colonne exclue par défaut). */

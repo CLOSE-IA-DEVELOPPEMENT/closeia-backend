@@ -1,5 +1,5 @@
 import {
-  ForbiddenException, HttpException, HttpStatus, Injectable, Logger, UnauthorizedException,
+  BadRequestException, ForbiddenException, HttpException, HttpStatus, Injectable, Logger, UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService, JwtSignOptions } from '@nestjs/jwt';
@@ -16,6 +16,8 @@ import { SessionsService } from './sessions.service';
 import { GoogleLoginDto } from './dto/google-login.dto';
 import { GoogleCodeLoginDto } from './dto/google-code-login.dto';
 import { PasswordLoginDto } from './dto/password-login.dto';
+import { ChangeAccountPasswordDto } from './dto/change-account-password.dto';
+import { UpdateAccountProfileDto } from './dto/update-account-profile.dto';
 import { ClientKind, JwtPayload, SessionContext, SessionResponse, SessionUser } from './auth.types';
 
 @Injectable()
@@ -88,10 +90,46 @@ export class AuthService {
     return this.buildSession(user, access, dto.rememberMe ?? false, { client: 'web', ...meta });
   }
 
-  async me(userId: string): Promise<SessionUser> {
-    const user = await this.users.findById(userId);
+  async me(userId: string) {
+    return this.users.getAccountProfile(userId);
+  }
+
+  async updateAccountProfile(userId: string, dto: UpdateAccountProfileDto) {
+    return this.users.updateOwnAccountProfile(userId, dto);
+  }
+
+  async changeAccountPassword(
+    userId: string,
+    dto: ChangeAccountPasswordDto,
+    meta: RequestMeta = {},
+  ): Promise<SessionResponse> {
+    const user = await this.users.findByIdWithPassword(userId);
     if (!user) throw new UnauthorizedException('Session invalide ou expirée.');
-    return this.toSessionUser(user, await this.roles.getUserAccess(user.id));
+    if (!user.passwordHash) {
+      throw new BadRequestException(
+        'Ce compte utilise Google Workspace. Le mot de passe est géré par Google.',
+      );
+    }
+
+    const currentPasswordMatches = await argon2
+      .verify(user.passwordHash, dto.currentPassword)
+      .catch(() => false);
+    if (!currentPasswordMatches) {
+      throw new BadRequestException('Le mot de passe actuel est incorrect.');
+    }
+    if (dto.currentPassword === dto.newPassword) {
+      throw new BadRequestException(
+        'Le nouveau mot de passe doit être différent du mot de passe actuel.',
+      );
+    }
+
+    const passwordHash = await argon2.hash(dto.newPassword, {
+      type: argon2.argon2id,
+    });
+    const updatedUser = await this.users.updateOwnPasswordHash(userId, passwordHash);
+    await this.sessions.revokeAll(userId, 'PASSWORD_CHANGED');
+    const access = await this.roles.getUserAccess(userId);
+    return this.buildSession(updatedUser, access, false, { client: 'web', ...meta });
   }
 
   /** Ferme la session courante uniquement (les autres appareils restent connectés). */

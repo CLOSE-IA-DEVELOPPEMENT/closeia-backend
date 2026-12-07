@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Post } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Patch, Post } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
@@ -10,6 +10,8 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { ReqMeta } from '../../common/decorators/request-meta.decorator';
 import type { RequestMeta } from '../../common/decorators/request-meta.decorator';
+import { ChangeAccountPasswordDto } from './dto/change-account-password.dto';
+import { UpdateAccountProfileDto } from './dto/update-account-profile.dto';
 
 @ApiTags('auth')
 @Controller('auth')
@@ -46,6 +48,26 @@ export class AuthController {
   @Get('me')
   me(@CurrentUser() user: AuthenticatedUser) {
     return this.auth.me(user.id);
+  }
+
+  @ApiBearerAuth()
+  @Patch('profile')
+  updateAccountProfile(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: UpdateAccountProfileDto,
+  ) {
+    return this.auth.updateAccountProfile(user.id, dto);
+  }
+
+  @ApiBearerAuth()
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @Patch('password')
+  changeAccountPassword(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: ChangeAccountPasswordDto,
+    @ReqMeta() meta: RequestMeta,
+  ) {
+    return this.auth.changeAccountPassword(user.id, dto, meta);
   }
 
   /** Déconnexion de l'appareil courant. */
