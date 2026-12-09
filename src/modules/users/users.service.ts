@@ -584,23 +584,18 @@ export class UsersService {
     };
   }
 
+  /**
+   * Mobile : le compte doit déjà exister (invitation de l'établissement).
+   * Aucune création automatique, donc aucun accès si l'identité n'est pas en base.
+   */
+  async findExistingForGoogle(input: GoogleProfileInput): Promise<User | null> {
+    const user = await this.locateGoogleUser(input);
+    return user ? this.syncGoogleProfile(user, input) : null;
+  }
+
   /** Retrouve l'utilisateur ; s'il n'existe pas, le crée avec le rôle par défaut (Invité). */
   async findOrCreateFromGoogle(input: GoogleProfileInput): Promise<User> {
-    let user = await this.users.findOneBy({ email: input.email });
-    if (user) {
-      if (user.googleSub && user.googleSub !== input.sub) {
-        throw new AppException(
-          HttpStatus.FORBIDDEN,
-          ErrorCode.GoogleAccountConflict,
-          'Ce compte est déjà lié à une autre identité Google.',
-          { email: input.email },
-        );
-      }
-    } else {
-      // Même identité Google, mais l'adresse a changé côté Google
-      user = await this.users.findOneBy({ googleSub: input.sub });
-      if (user) user.email = input.email;
-    }
+    const user = await this.locateGoogleUser(input);
     if (user) return this.syncGoogleProfile(user, input);
 
     try {
@@ -632,12 +627,34 @@ export class UsersService {
     }
   }
 
+  /** Compte déjà présent : même e-mail, ou même identité Google si l'adresse a changé. */
+  private async locateGoogleUser(input: GoogleProfileInput): Promise<User | null> {
+    let user = await this.users.findOneBy({ email: input.email });
+    if (user) {
+      if (user.googleSub && user.googleSub !== input.sub) {
+        throw new AppException(
+          HttpStatus.FORBIDDEN,
+          ErrorCode.GoogleAccountConflict,
+          'Ce compte est déjà lié à une autre identité Google.',
+          { email: input.email },
+        );
+      }
+      return user;
+    }
+
+    return this.users.findOneBy({ googleSub: input.sub });
+  }
+
   /** Met à jour ce que Google fait autorité : identité liée, photo, établissement, activation. */
   private async syncGoogleProfile(
     user: User,
     input: GoogleProfileInput,
   ): Promise<User> {
     let changed = false;
+    if (user.email !== input.email) {
+      user.email = input.email;
+      changed = true;
+    }
     if (!user.googleSub) {
       user.googleSub = input.sub;
       changed = true;

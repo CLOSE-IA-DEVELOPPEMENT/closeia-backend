@@ -1,4 +1,5 @@
 import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
+import { AppException, ErrorCode } from '../../common/filters/app-exception';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Test, TestingModule } from '@nestjs/testing';
@@ -13,7 +14,7 @@ import { AuthService } from './auth.service';
 
 describe('AuthService password login', () => {
   let service: AuthService;
-  const schools = { resolveFromEmail: jest.fn() };
+  const schools = { resolveFromEmail: jest.fn(), allowedDomains: jest.fn() };
   const users = {
     findByEmailWithPassword: jest.fn(),
     findByIdWithPassword: jest.fn(),
@@ -22,7 +23,10 @@ describe('AuthService password login', () => {
     updateOwnAccountProfile: jest.fn(),
     registerFailedLogin: jest.fn(),
     registerSuccessfulLogin: jest.fn(),
+    findExistingForGoogle: jest.fn(),
+    findOrCreateFromGoogle: jest.fn(),
   };
+  const google = { verify: jest.fn(), exchangeCode: jest.fn() };
   const roles = { getUserAccess: jest.fn() };
   const sessions = { create: jest.fn(), revokeAll: jest.fn() };
   const jwt = { signAsync: jest.fn(), decode: jest.fn() };
@@ -66,7 +70,7 @@ describe('AuthService password login', () => {
         { provide: SchoolsService, useValue: schools },
         { provide: UsersService, useValue: users },
         { provide: RolesService, useValue: roles },
-        { provide: GoogleVerifierService, useValue: {} },
+        { provide: GoogleVerifierService, useValue: google },
         { provide: SessionsService, useValue: sessions },
         { provide: JwtService, useValue: jwt },
         { provide: ConfigService, useValue: { get: jest.fn() } },
@@ -191,5 +195,63 @@ describe('AuthService password login', () => {
     ).rejects.toThrow('Le mot de passe actuel est incorrect.');
     expect(users.updateOwnPasswordHash).not.toHaveBeenCalled();
     expect(sessions.revokeAll).not.toHaveBeenCalled();
+  });
+
+  it('opens a mobile session only when the Google account already exists', async () => {
+    google.verify.mockResolvedValue({
+      sub: 'google-sub',
+      email: 'student@school.example',
+      hd: 'school.example',
+      givenName: 'Ada',
+      familyName: 'Lovelace',
+    });
+    schools.allowedDomains.mockResolvedValue(['school.example']);
+    schools.resolveFromEmail.mockResolvedValue({
+      parsed: { email: 'student@school.example', firstName: 'Ada', lastName: 'Lovelace' },
+      school: { id: 'school-id', code: 'ISI' },
+    });
+    users.findExistingForGoogle.mockResolvedValue(user(''));
+    roles.getUserAccess.mockResolvedValue({
+      isAdmin: false,
+      roles: ['STUDENT'],
+      permissions: [],
+      documentScopes: ['SCHOOL'],
+    });
+
+    const result = await service.loginWithGoogle({ idToken: 'google-id-token', client: 'mobile' });
+
+    expect(result.accessToken).toBe('signed-jwt');
+    expect(users.findExistingForGoogle).toHaveBeenCalledWith(
+      expect.objectContaining({ email: 'student@school.example', sub: 'google-sub' }),
+    );
+    expect(users.findOrCreateFromGoogle).not.toHaveBeenCalled();
+    expect(sessions.create).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 'user-id', client: 'mobile' }),
+    );
+  });
+
+  it('refuses mobile Google login when the account does not exist yet', async () => {
+    google.verify.mockResolvedValue({
+      sub: 'google-sub',
+      email: 'unknown@school.example',
+      hd: 'school.example',
+    });
+    schools.allowedDomains.mockResolvedValue(['school.example']);
+    schools.resolveFromEmail.mockResolvedValue({
+      parsed: { email: 'unknown@school.example', firstName: 'In', lastName: 'Connu' },
+      school: { id: 'school-id', code: 'ISI' },
+    });
+    users.findExistingForGoogle.mockResolvedValue(null);
+
+    await expect(
+      service.loginWithGoogle({ idToken: 'google-id-token', client: 'mobile' }),
+    ).rejects.toBeInstanceOf(AppException);
+    await expect(
+      service.loginWithGoogle({ idToken: 'google-id-token', client: 'mobile' }),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ code: ErrorCode.AccountNotFound }),
+    });
+    expect(users.findOrCreateFromGoogle).not.toHaveBeenCalled();
+    expect(sessions.create).not.toHaveBeenCalled();
   });
 });

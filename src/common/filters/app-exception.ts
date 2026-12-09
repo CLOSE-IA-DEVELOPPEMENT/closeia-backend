@@ -11,6 +11,7 @@ export const ErrorCode = {
   EmailDomainUnknown: 'EMAIL_DOMAIN_UNKNOWN',
   SchoolInactive: 'SCHOOL_INACTIVE',
   AccountSuspended: 'ACCOUNT_SUSPENDED',
+  AccountNotFound: 'ACCOUNT_NOT_FOUND',
   AdminOnlyPortal: 'ADMIN_ONLY_PORTAL',
   RateLimited: 'RATE_LIMITED',
   SessionExpired: 'SESSION_EXPIRED',

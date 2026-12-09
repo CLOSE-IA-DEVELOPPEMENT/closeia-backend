@@ -5,6 +5,7 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
+import { EurekaRegistrationService } from './eureka/eureka-registration.service';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
@@ -32,6 +33,7 @@ async function bootstrap() {
 
   const port = config.get<number>('PORT', 3000);
   await app.listen(port);
+  app.get(EurekaRegistrationService).start();
   new Logger('Bootstrap').log(`API : http://localhost:${port}/api  |  Swagger : http://localhost:${port}/api/docs`);
 }
 void bootstrap();

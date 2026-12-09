@@ -69,6 +69,15 @@ export class EnvironmentVariables {
   @IsString() @IsNotEmpty() SEED_ADMIN_EMAIL!: string;
   @IsString() @IsNotEmpty() SEED_ADMIN_PASSWORD!: string;
   @IsIn(['true', 'false']) SEED_ADMIN_RESET_PASSWORD: string = 'false';
+
+  @IsOptional()
+  @IsUrl({ require_tld: false })
+  EUREKA_URL: string = 'http://localhost:8761/eureka';
+
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  EUREKA_INSTANCE_HOST?: string;
 }
 
 export function validateEnv(

@@ -166,15 +166,29 @@ export class AuthService {
       );
     }
 
-    // 3) l'utilisateur existe ? sinon il est créé (rôle Invité, aucun droit documentaire)
-    const user = await this.users.findOrCreateFromGoogle({
+    const profileInput = {
       sub: profile.sub,
       email: parsed.email,
       firstName: profile.givenName ?? parsed.firstName,
       lastName: profile.familyName ?? parsed.lastName,
       avatarUrl: profile.picture,
       schoolId: school.id,
-    });
+    };
+
+    // Mobile : accès uniquement si le compte a déjà été créé par l'établissement.
+    // Portail web : création à la première connexion, sans droit documentaire (rôle Invité).
+    const user = client === 'mobile'
+      ? await this.users.findExistingForGoogle(profileInput)
+      : await this.users.findOrCreateFromGoogle(profileInput);
+    if (!user) {
+      this.logger.warn(`Connexion mobile refusée, compte absent : ${parsed.email}`);
+      throw new AppException(
+        HttpStatus.FORBIDDEN,
+        ErrorCode.AccountNotFound,
+        'Ce compte n’existe pas encore. Contactez votre établissement.',
+        { email: parsed.email },
+      );
+    }
     this.assertAccountActive(user);
 
     const access = await this.roles.getUserAccess(user.id);
