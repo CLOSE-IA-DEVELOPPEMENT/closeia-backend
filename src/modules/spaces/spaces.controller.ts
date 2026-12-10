@@ -1,0 +1,119 @@
+import {
+  Body, Controller, Delete, Get, Param, ParseIntPipe, ParseUUIDPipe, Patch, Post, Query,
+  UploadedFile, UseInterceptors,
+} from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { CurrentUser, type AuthenticatedUser } from '../../common/decorators/current-user.decorator';
+import { Permissions } from '../../common/decorators/permissions.decorator';
+import { CreateSpaceDto } from './dto/create-space.dto';
+import { SourceMetadataDto } from './dto/source-metadata.dto';
+import { UpdateSpaceDto } from './dto/update-space.dto';
+import { SpacesService } from './spaces.service';
+
+const sourceUpload = FileInterceptor('file', {
+  limits: { fileSize: 25 * 1024 * 1024, files: 1 },
+});
+
+@Controller('spaces')
+@Permissions('spaces.read')
+export class SpacesController {
+  constructor(private readonly spaces: SpacesService) {}
+
+  @Get('schools')
+  listSchools(@CurrentUser() actor: AuthenticatedUser) {
+    return this.spaces.listSchools(actor);
+  }
+
+  @Get()
+  findAll(@CurrentUser() actor: AuthenticatedUser) {
+    return this.spaces.findAll(actor);
+  }
+
+  @Post()
+  @Permissions('spaces.write')
+  create(@Body() dto: CreateSpaceDto, @CurrentUser() actor: AuthenticatedUser) {
+    return this.spaces.create(dto, actor);
+  }
+
+  @Patch(':id')
+  @Permissions('spaces.write')
+  update(@Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateSpaceDto, @CurrentUser() actor: AuthenticatedUser) {
+    return this.spaces.update(id, dto, actor);
+  }
+
+  @Delete(':id')
+  @Permissions('spaces.write')
+  remove(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() actor: AuthenticatedUser) {
+    return this.spaces.remove(id, actor);
+  }
+
+  @Get(':spaceId/sources')
+  sources(@Param('spaceId', ParseUUIDPipe) id: string, @CurrentUser() actor: AuthenticatedUser) {
+    return this.spaces.sourcesInSpace(id, actor);
+  }
+
+  @Post(':spaceId/sources')
+  @Permissions('spaces.write')
+  @UseInterceptors(sourceUpload)
+  upload(
+    @Param('spaceId', ParseUUIDPipe) id: string,
+    @UploadedFile() file: Express.Multer.File,
+    @Body() dto: SourceMetadataDto,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.spaces.upload(id, file, dto, actor);
+  }
+
+  @Post(':spaceId/sources/:sourceId/replace')
+  @Permissions('spaces.write')
+  @UseInterceptors(sourceUpload)
+  replace(
+    @Param('spaceId', ParseUUIDPipe) spaceId: string,
+    @Param('sourceId', ParseUUIDPipe) sourceId: string,
+    @UploadedFile() file: Express.Multer.File,
+    @Body() dto: SourceMetadataDto,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.spaces.replace(spaceId, sourceId, file, dto, actor);
+  }
+
+  @Patch(':spaceId/sources/:sourceId')
+  @Permissions('spaces.write')
+  updateSource(
+    @Param('spaceId', ParseUUIDPipe) spaceId: string,
+    @Param('sourceId', ParseUUIDPipe) sourceId: string,
+    @Body() dto: SourceMetadataDto,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.spaces.updateSource(spaceId, sourceId, dto, actor);
+  }
+
+  @Delete(':spaceId/sources/:sourceId')
+  @Permissions('spaces.write')
+  removeSource(
+    @Param('spaceId', ParseUUIDPipe) spaceId: string,
+    @Param('sourceId', ParseUUIDPipe) sourceId: string,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.spaces.removeSource(spaceId, sourceId, actor);
+  }
+
+  @Get(':spaceId/sources/:sourceId/versions')
+  sourceVersions(
+    @Param('spaceId', ParseUUIDPipe) spaceId: string,
+    @Param('sourceId', ParseUUIDPipe) sourceId: string,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.spaces.sourceVersions(spaceId, sourceId, actor);
+  }
+
+  @Get(':spaceId/sources/:sourceId/download')
+  download(
+    @Param('spaceId', ParseUUIDPipe) spaceId: string,
+    @Param('sourceId', ParseUUIDPipe) sourceId: string,
+    @Query('version', new ParseIntPipe({ optional: true })) version: number | undefined,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.spaces.download(spaceId, sourceId, version, actor);
+  }
+}

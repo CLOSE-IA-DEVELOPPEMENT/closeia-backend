@@ -16,6 +16,8 @@ import { HealthModule } from './modules/health/health.module';
 import { DashboardModule } from './modules/dashboard/dashboard.module';
 import { StorageModule } from './storage/storage.module'; // <-- Ajouté
 import { EurekaRegistrationService } from './eureka/eureka-registration.service';
+import { GroupsModule } from './modules/groups/groups.module';
+import { SpacesModule } from './modules/spaces/spaces.module';
 
 @Module({
   imports: [
@@ -34,6 +36,8 @@ import { EurekaRegistrationService } from './eureka/eureka-registration.service'
     RolesModule,
     UsersModule,
     DashboardModule,
+    GroupsModule,
+    SpacesModule,
     AuthModule,
     HealthModule,
   ],
