@@ -1,9 +1,10 @@
 import {
   Check, Column, CreateDateColumn, Entity, Index, JoinColumn, ManyToOne, OneToMany,
-  PrimaryGeneratedColumn, Relation, UpdateDateColumn,
+  ManyToMany, PrimaryGeneratedColumn, Relation, UpdateDateColumn,
 } from 'typeorm';
 import { School } from '../../schools/entities/school.entity';
 import { RoleAssignment } from '../../roles/entities/role-assignment.entity';
+import { DocumentGroup } from '../../groups/entities/document-group.entity';
 
 export enum UserStatus {
   ACTIVE = 'ACTIVE',
@@ -44,6 +45,9 @@ export class User {
 
   @OneToMany(() => RoleAssignment, (a) => a.user)
   assignments!: Relation<RoleAssignment>[];
+
+  @ManyToMany(() => DocumentGroup, (group) => group.members)
+  groups!: Relation<DocumentGroup>[];
 
   /** Incrémenté pour révoquer tous les jetons de l'utilisateur. */
   @Column({ type: 'int', default: 0 }) tokenVersion!: number;
