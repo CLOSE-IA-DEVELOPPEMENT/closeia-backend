@@ -104,14 +104,22 @@ export const DEFAULT_ROLES: DefaultRoleDefinition[] = [
     code: RoleCode.Staff,
     name: 'Personnel',
     description: 'Personnel d’un établissement.',
-    permissions: [Permission.DocumentsRead, Permission.ChatUse],
+    permissions: [
+      Permission.DocumentsRead,
+      Permission.SpacesRead,
+      Permission.ChatUse,
+    ],
     documentScopes: [DocumentScope.AssignedSpaces, DocumentScope.OwnDocuments],
   },
   {
     code: RoleCode.Student,
     name: 'Élève',
     description: 'Élève ou étudiant d’un établissement.',
-    permissions: [Permission.DocumentsRead, Permission.ChatUse],
+    permissions: [
+      Permission.DocumentsRead,
+      Permission.SpacesRead,
+      Permission.ChatUse,
+    ],
     documentScopes: [DocumentScope.AssignedSpaces, DocumentScope.OwnDocuments],
   },
   {

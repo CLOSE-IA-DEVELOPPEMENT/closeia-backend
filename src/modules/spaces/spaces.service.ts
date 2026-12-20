@@ -7,7 +7,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Brackets, DataSource, IsNull, QueryFailedError, Repository } from 'typeorm';
+import { Brackets, DataSource, In, IsNull, QueryFailedError, Repository } from 'typeorm';
 import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { DocumentGroup } from '../groups/entities/document-group.entity';
 import { RoleCode } from '../roles/roles.constants';
@@ -92,7 +92,33 @@ export class SpacesService {
         }
       }));
     }
-    return query.getMany();
+    return this.withDocumentCounts(await query.getMany(), actor);
+  }
+
+  /**
+   * Ajoute à chaque espace le nombre de documents que CET utilisateur peut lire
+   * (documentCount) et ceux encore en cours de traitement (processingCount).
+   */
+  private async withDocumentCounts(spaces: DocumentSpace[], actor: AuthenticatedUser) {
+    if (!spaces.length) return [];
+    const sources = await this.sources.find({
+      where: { spaceId: In(spaces.map((space) => space.id)), isCurrent: true, deletedAt: IsNull() },
+      relations: { groups: true },
+    });
+    const manager = this.canManageSpaces(actor);
+    const groupIds = manager ? new Set<string>() : new Set(await this.memberGroupIds(actor));
+    return spaces.map((space) => {
+      const readable = sources.filter(
+        (source) => source.spaceId === space.id && (manager || this.canReadSource(source, space, groupIds)),
+      );
+      return {
+        ...space,
+        documentCount: readable.length,
+        processingCount: readable.filter(
+          (source) => source.status === SourceStatus.PENDING || source.status === SourceStatus.PROCESSING,
+        ).length,
+      };
+    });
   }
 
   async create(dto: CreateSpaceDto, actor: AuthenticatedUser) {
