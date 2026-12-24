@@ -78,6 +78,14 @@ export class EnvironmentVariables {
   @IsString()
   @IsNotEmpty()
   EUREKA_INSTANCE_HOST?: string;
+
+  @IsOptional()
+  @IsUrl({ require_tld: false })
+  RAG_URL: string = 'http://localhost:8000';
+
+  @IsOptional()
+  @IsString()
+  RAG_API_KEY?: string;
 }
 
 export function validateEnv(
