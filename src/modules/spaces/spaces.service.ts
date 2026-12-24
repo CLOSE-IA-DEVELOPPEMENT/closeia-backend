@@ -18,6 +18,7 @@ import { SourceMetadataDto } from './dto/source-metadata.dto';
 import { UpdateSpaceDto } from './dto/update-space.dto';
 import { DocumentSource, SourceStatus } from './entities/document-source.entity';
 import { DocumentSpace, SpacePrivacy } from './entities/document-space.entity';
+import { RagService } from '../../rag/rag.service';
 
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const ACCEPTED_TYPES = new Set([
@@ -37,6 +38,7 @@ export class SpacesService {
     @InjectRepository(School) private readonly schools: Repository<School>,
     private readonly storage: StorageService,
     private readonly dataSource: DataSource,
+    private readonly rag: RagService,
   ) {}
 
   async listSchools(actor: AuthenticatedUser) {
@@ -243,7 +245,16 @@ export class SpacesService {
         uploadedBy: actor.id,
         groups: groupEntities,
       });
-      return await this.sources.save(source);
+      const saved = await this.sources.save(source);
+      const indexed = await this.rag.ingest({
+        spaceId,
+        sourceId: saved.sourceKey,
+        version: saved.version,
+        title: saved.title,
+        file,
+      });
+      saved.status = indexed ? SourceStatus.AVAILABLE : SourceStatus.ERROR;
+      return await this.sources.save(saved);
     } catch (error) {
       await this.storage.delete(storageKey);
       throw error;
@@ -294,7 +305,16 @@ export class SpacesService {
         });
         locked.isCurrent = false;
         await sourceRepo.save(locked);
-        return sourceRepo.save(next);
+        const saved = await sourceRepo.save(next);
+        const indexed = await this.rag.ingest({
+          spaceId,
+          sourceId: saved.sourceKey,
+          version: saved.version,
+          title: saved.title,
+          file,
+        });
+        saved.status = indexed ? SourceStatus.AVAILABLE : SourceStatus.ERROR;
+        return sourceRepo.save(saved);
       });
     } catch (error) {
       await this.storage.delete(storageKey);
@@ -328,6 +348,7 @@ export class SpacesService {
       where: { id: sourceId, spaceId, isCurrent: true, deletedAt: IsNull() },
     });
     if (!source) throw new NotFoundException('Source introuvable.');
+    await this.rag.deactivate(source.sourceKey);
     await this.sources.update(
       { sourceKey: source.sourceKey, deletedAt: IsNull() },
       { deletedAt: new Date(), isCurrent: false },

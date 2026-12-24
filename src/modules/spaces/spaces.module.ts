@@ -8,11 +8,13 @@ import { DocumentSource } from './entities/document-source.entity';
 import { DocumentSpace } from './entities/document-space.entity';
 import { SpacesController } from './spaces.controller';
 import { SpacesService } from './spaces.service';
+import { RagModule } from '../../rag/rag.module';
 
 @Module({
   imports: [
     TypeOrmModule.forFeature([DocumentSpace, DocumentSource, DocumentGroup, School, User]),
     StorageModule,
+    RagModule,
   ],
   controllers: [SpacesController],
   providers: [SpacesService],

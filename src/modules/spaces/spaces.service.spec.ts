@@ -8,6 +8,7 @@ import { DocumentSource } from './entities/document-source.entity';
 import { DocumentSpace, SpacePrivacy } from './entities/document-space.entity';
 import { SpacesService } from './spaces.service';
 import type { DataSource, Repository } from 'typeorm';
+import { RagService } from '../../rag/rag.service';
 
 describe('SpacesService access control', () => {
   const actor: AuthenticatedUser = {
@@ -66,6 +67,10 @@ describe('SpacesService access control', () => {
       getFileUrl: jest.fn(),
     };
     const dataSource = {};
+    const rag = {
+      ingest: jest.fn().mockResolvedValue(true),
+      deactivate: jest.fn().mockResolvedValue(true),
+    };
     const service = new SpacesService(
       spacesRepository as unknown as Repository<DocumentSpace>,
       sourcesRepository as unknown as Repository<DocumentSource>,
@@ -73,6 +78,7 @@ describe('SpacesService access control', () => {
       schoolsRepository as unknown as Repository<School>,
       storage as unknown as StorageService,
       dataSource as DataSource,
+      rag as unknown as RagService,
     );
     return { service, storage };
   }
