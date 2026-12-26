@@ -1,10 +1,12 @@
 import { ForbiddenException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import ExcelJS from 'exceljs';
-import { Repository } from 'typeorm';
+import { IsNull, Repository } from 'typeorm';
 import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { RoleCode } from '../roles/roles.constants';
 import { School } from '../schools/entities/school.entity';
+import { DocumentSource, SourceStatus } from '../spaces/entities/document-source.entity';
+import { DocumentSpace } from '../spaces/entities/document-space.entity';
 import { User, UserStatus } from '../users/entities/user.entity';
 
 type RawCount = { status: UserStatus; count: string };
@@ -17,6 +19,14 @@ type RawRecentSchool = {
   active: boolean;
   createdAt: Date;
   userCount: string;
+};
+type RawSourceCount = { status: SourceStatus; count: string };
+type RawSourceIssue = {
+  id: string;
+  spaceId: string;
+  spaceName: string;
+  title: string;
+  updatedAt: Date;
 };
 
 export interface DashboardSummary {
@@ -42,6 +52,21 @@ export interface DashboardSummary {
       userCount: number;
     }[];
   };
+  spaces: { total: number };
+  sources: {
+    total: number;
+    pending: number;
+    processing: number;
+    available: number;
+    error: number;
+    recentErrors: {
+      id: string;
+      spaceId: string;
+      spaceName: string;
+      title: string;
+      updatedAt: string;
+    }[];
+  };
 }
 
 @Injectable()
@@ -49,6 +74,8 @@ export class DashboardService {
   constructor(
     @InjectRepository(User) private readonly users: Repository<User>,
     @InjectRepository(School) private readonly schools: Repository<School>,
+    @InjectRepository(DocumentSpace) private readonly spaces: Repository<DocumentSpace>,
+    @InjectRepository(DocumentSource) private readonly sources: Repository<DocumentSource>,
   ) {}
 
   async getSummary(actor: AuthenticatedUser, now = new Date()): Promise<DashboardSummary> {
@@ -94,15 +121,40 @@ export class DashboardService {
       .addGroupBy('school.createdAt')
       .orderBy('school.createdAt', 'DESC')
       .limit(5);
+    const sourceCountsQuery = this.sources
+      .createQueryBuilder('source')
+      .innerJoin('source.space', 'space')
+      .select('source.status', 'status')
+      .addSelect('COUNT(source.id)', 'count')
+      .where('source.isCurrent = :isCurrent', { isCurrent: true })
+      .andWhere('source.deletedAt IS NULL')
+      .andWhere('space.deletedAt IS NULL')
+      .groupBy('source.status');
+    const recentErrorsQuery = this.sources
+      .createQueryBuilder('source')
+      .innerJoin('source.space', 'space')
+      .select('source.id', 'id')
+      .addSelect('source.spaceId', 'spaceId')
+      .addSelect('space.name', 'spaceName')
+      .addSelect('source.title', 'title')
+      .addSelect('source.updatedAt', 'updatedAt')
+      .where('source.isCurrent = :isCurrent', { isCurrent: true })
+      .andWhere('source.deletedAt IS NULL')
+      .andWhere('space.deletedAt IS NULL')
+      .andWhere('source.status = :status', { status: SourceStatus.ERROR })
+      .orderBy('source.updatedAt', 'DESC')
+      .limit(5);
 
     if (schoolId) {
       usersByStatusQuery.where('user.schoolId = :schoolId', { schoolId });
       registrationsQuery.andWhere('user.schoolId = :schoolId', { schoolId });
       schoolsByStatusQuery.where('school.id = :schoolId', { schoolId });
       recentSchoolsQuery.where('school.id = :schoolId', { schoolId });
+      sourceCountsQuery.andWhere('space.schoolId = :schoolId', { schoolId });
+      recentErrorsQuery.andWhere('space.schoolId = :schoolId', { schoolId });
     }
 
-    const [userRows, registrationRows, schoolRows, recentRows] = await Promise.all([
+    const [userRows, registrationRows, schoolRows, recentRows, spaceCount, sourceRows, recentErrorRows] = await Promise.all([
       usersByStatusQuery.getRawMany<RawCount>(),
       registrationsQuery
         .groupBy("TO_CHAR(DATE_TRUNC('month', user.createdAt), 'YYYY-MM')")
@@ -110,6 +162,11 @@ export class DashboardService {
         .getRawMany<RawRegistration>(),
       schoolsByStatusQuery.getRawMany<RawSchoolStatus>(),
       recentSchoolsQuery.getRawMany<RawRecentSchool>(),
+      this.spaces.count({
+        where: schoolId ? { schoolId, deletedAt: IsNull() } : { deletedAt: IsNull() },
+      }),
+      sourceCountsQuery.getRawMany<RawSourceCount>(),
+      recentErrorsQuery.getRawMany<RawSourceIssue>(),
     ]);
 
     const userCounts = { total: 0, active: 0, invited: 0, suspended: 0 };
@@ -139,6 +196,21 @@ export class DashboardService {
       if (row.active) schoolCounts.active = count;
       else schoolCounts.inactive = count;
     }
+    const sourceCounts = {
+      total: 0,
+      pending: 0,
+      processing: 0,
+      available: 0,
+      error: 0,
+    };
+    for (const row of sourceRows) {
+      const count = Number(row.count);
+      sourceCounts.total += count;
+      if (row.status === SourceStatus.PENDING) sourceCounts.pending = count;
+      if (row.status === SourceStatus.PROCESSING) sourceCounts.processing = count;
+      if (row.status === SourceStatus.AVAILABLE) sourceCounts.available = count;
+      if (row.status === SourceStatus.ERROR) sourceCounts.error = count;
+    }
 
     return {
       generatedAt: now.toISOString(),
@@ -153,6 +225,17 @@ export class DashboardService {
           active: school.active,
           createdAt: new Date(school.createdAt).toISOString(),
           userCount: Number(school.userCount),
+        })),
+      },
+      spaces: { total: spaceCount },
+      sources: {
+        ...sourceCounts,
+        recentErrors: recentErrorRows.map((source) => ({
+          id: source.id,
+          spaceId: source.spaceId,
+          spaceName: source.spaceName,
+          title: source.title,
+          updatedAt: new Date(source.updatedAt).toISOString(),
         })),
       },
     };
@@ -188,6 +271,20 @@ export class DashboardService {
     ];
     registrations.addRows(summary.users.monthlyRegistrations);
 
+    const sources = workbook.addWorksheet('Documents');
+    sources.columns = [
+      { header: 'Indicateur', key: 'label', width: 30 },
+      { header: 'Valeur', key: 'value', width: 22 },
+    ];
+    sources.addRows([
+      { label: 'Espaces documentaires', value: summary.spaces.total },
+      { label: 'Sources totales', value: summary.sources.total },
+      { label: 'En attente', value: summary.sources.pending },
+      { label: 'En traitement', value: summary.sources.processing },
+      { label: 'Disponibles', value: summary.sources.available },
+      { label: 'En erreur', value: summary.sources.error },
+    ]);
+
     const schools = workbook.addWorksheet('Établissements');
     schools.columns = [
       { header: 'Nom', key: 'name', width: 32 },
@@ -206,7 +303,7 @@ export class DashboardService {
       })),
     );
 
-    for (const worksheet of [overview, registrations, schools]) {
+    for (const worksheet of [overview, registrations, sources, schools]) {
       worksheet.getRow(1).font = { bold: true, color: { argb: 'FF303B4B' } };
       worksheet.getRow(1).fill = {
         type: 'pattern',

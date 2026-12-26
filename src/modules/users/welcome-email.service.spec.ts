@@ -97,4 +97,43 @@ describe('WelcomeEmailService', () => {
     expect(message.html).toContain('&lt;script&gt;');
     expect(message.html).toContain('École &amp; Collège');
   });
+
+  it('sends a one-use reset link for accounts with a local password', async () => {
+    await service.sendPasswordReset({
+      email: 'admin@school.example',
+      firstName: 'Nadia',
+      resetUrl: 'https://web.closeia.example/reset-password#token=secret-token',
+    });
+
+    const message = sendMail.mock.calls[0][0] as {
+      subject: string;
+      text: string;
+      html: string;
+    };
+    expect(message.subject).toContain('Réinitialisation');
+    expect(message.text).toContain(
+      'https://web.closeia.example/reset-password#token=secret-token',
+    );
+    expect(message.text).toContain('30 minutes');
+    expect(message.html).toContain('Réinitialiser mon mot de passe');
+  });
+
+  it('directs Google-only accounts to Google account recovery', async () => {
+    await service.sendPasswordReset({
+      email: 'teacher@school.example',
+      firstName: 'Sam',
+    });
+
+    const message = sendMail.mock.calls[0][0] as {
+      subject: string;
+      text: string;
+      html: string;
+    };
+    expect(message.subject).toContain('Accès à votre compte');
+    expect(message.text).toContain(
+      'https://accounts.google.com/signin/recovery',
+    );
+    expect(message.html).toContain('Récupérer mon compte Google');
+    expect(message.text).not.toContain('réinitialiser le mot de passe');
+  });
 });

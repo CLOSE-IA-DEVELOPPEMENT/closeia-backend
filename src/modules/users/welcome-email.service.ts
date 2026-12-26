@@ -16,6 +16,12 @@ export interface WelcomeEmailInput {
   password?: string;
 }
 
+export interface AccountAccessEmailInput {
+  email: string;
+  firstName: string;
+  resetUrl?: string;
+}
+
 const DEFAULT_MOBILE_APP_URL =
   'https://play.google.com/store/apps/details?id=com.closeia.mobile';
 
@@ -29,19 +35,9 @@ export class WelcomeEmailService {
   ) {}
 
   async sendWelcome(input: WelcomeEmailInput): Promise<void> {
-    const host = this.config.get<string>('SMTP_HOST');
-    const username = this.config.get<string>('SMTP_USER');
-    const password = this.config.get<string>('SMTP_PASSWORD');
-    const from = this.config.get<string>('SMTP_FROM');
-    const frontendUrl = this.config.get<string>('FRONTEND_URL');
+    const frontendUrl = this.requireEmailConfiguration();
     const mobileAppUrl =
       this.config.get<string>('MOBILE_APP_URL') ?? DEFAULT_MOBILE_APP_URL;
-
-    if (!host || !username || !password || !from || !frontendUrl) {
-      throw new ServiceUnavailableException(
-        'Le service e-mail n’est pas configuré. Renseignez les variables SMTP du backend.',
-      );
-    }
 
     const webUrl = new URL('/login', frontendUrl).toString();
     const fullName = [input.firstName, input.lastName]
@@ -116,6 +112,68 @@ export class WelcomeEmailService {
         'Le compte a été créé, mais le courriel de bienvenue n’a pas pu être envoyé.',
       );
     }
+  }
+
+  async sendPasswordReset(input: AccountAccessEmailInput): Promise<void> {
+    const frontendUrl = this.requireEmailConfiguration();
+    const isGoogleAccount = !input.resetUrl;
+    const actionUrl =
+      input.resetUrl ?? 'https://accounts.google.com/signin/recovery';
+    const firstName = input.firstName.trim() || 'Bonjour';
+    const intro = isGoogleAccount
+      ? 'Ce compte CloseIA utilise Google Workspace pour se connecter. Le mot de passe est géré par Google, pas par CloseIA.'
+      : 'Un administrateur a demandé l’envoi d’un lien pour réinitialiser le mot de passe de votre compte CloseIA.';
+    const action = isGoogleAccount
+      ? 'Récupérer mon compte Google'
+      : 'Réinitialiser mon mot de passe';
+    const extra = isGoogleAccount
+      ? 'Si vous n’arrivez toujours pas à vous connecter, contactez l’administrateur de votre établissement.'
+      : 'Ce lien est valable pendant 30 minutes et ne peut être utilisé qu’une seule fois. Si vous n’êtes pas à l’origine de cette demande, ignorez ce courriel.';
+    const text = [
+      `Bonjour ${firstName},`,
+      '',
+      intro,
+      '',
+      `${action} : ${actionUrl}`,
+      '',
+      extra,
+      `Accéder à CloseIA : ${new URL('/login', frontendUrl).toString()}`,
+      '',
+      'L’équipe CloseIA',
+    ].join('\n');
+
+    try {
+      await this.mailer.sendMail({
+        to: input.email,
+        subject: isGoogleAccount
+          ? 'Accès à votre compte CloseIA'
+          : 'Réinitialisation du mot de passe CloseIA',
+        text,
+        html: `<main style="margin:0;background:#f2f6fb;padding:28px 12px;font-family:Arial,Helvetica,sans-serif;color:#18324b"><table role="presentation" align="center" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;margin:0 auto;background:#fff;border:1px solid #e1e9f2;border-radius:18px"><tr><td style="background:#12304c;padding:24px 30px"><p style="margin:0 0 8px;color:#a8d7ff;font-size:12px;font-weight:700;letter-spacing:.18em">CLOSEIA</p><h1 style="margin:0;color:#fff;font-size:24px">${isGoogleAccount ? 'Récupérer votre accès' : 'Réinitialiser votre mot de passe'}</h1></td></tr><tr><td style="padding:26px 30px"><p style="font-size:15px;font-weight:700">Bonjour ${this.escapeHtml(firstName)},</p><p style="color:#52677d;font-size:14px;line-height:1.7">${this.escapeHtml(intro)}</p><p style="margin:24px 0"><a href="${this.escapeHtml(actionUrl)}" style="display:inline-block;padding:13px 20px;background:#1675b9;border-radius:8px;color:#fff;font-size:14px;font-weight:700;text-decoration:none">${action}</a></p><p style="color:#7a8a9b;font-size:12px;line-height:1.6">${this.escapeHtml(extra)}</p><p style="color:#7a8a9b;font-size:12px"><a href="${this.escapeHtml(new URL('/login', frontendUrl).toString())}">Accéder à CloseIA</a></p></td></tr></table></main>`,
+      });
+    } catch (error) {
+      this.logger.error(
+        `Échec de l’envoi des instructions d’accès à ${input.email}.`,
+        error instanceof Error ? error.stack : String(error),
+      );
+      throw new ServiceUnavailableException(
+        'Le courriel contenant les instructions d’accès n’a pas pu être envoyé.',
+      );
+    }
+  }
+
+  private requireEmailConfiguration(): string {
+    const host = this.config.get<string>('SMTP_HOST');
+    const username = this.config.get<string>('SMTP_USER');
+    const password = this.config.get<string>('SMTP_PASSWORD');
+    const from = this.config.get<string>('SMTP_FROM');
+    const frontendUrl = this.config.get<string>('FRONTEND_URL');
+    if (!host || !username || !password || !from || !frontendUrl) {
+      throw new ServiceUnavailableException(
+        'Le service e-mail n’est pas configuré. Renseignez les variables SMTP du backend.',
+      );
+    }
+    return frontendUrl;
   }
 
   private buildHtml(input: {

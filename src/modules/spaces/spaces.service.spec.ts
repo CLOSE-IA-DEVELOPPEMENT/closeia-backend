@@ -17,7 +17,7 @@ describe('SpacesService access control', () => {
     schoolId: 'school-1',
     roles: [RoleCode.Staff],
     permissions: ['spaces.read'],
-    documentScopes: [],
+    documentScopes: ['SCHOOL', 'ASSIGNED_SPACES'],
     sessionId: 'session-1',
   };
   const groupId = 'group-1';
@@ -44,6 +44,7 @@ describe('SpacesService access control', () => {
       getRawMany: jest.fn().mockResolvedValue(memberGroupIds.map((id) => ({ id }))),
     };
     const sourceQuery = {
+      innerJoin: jest.fn().mockReturnThis(),
       leftJoin: jest.fn().mockReturnThis(),
       where: jest.fn().mockReturnThis(),
       andWhere: jest.fn().mockReturnThis(),
@@ -100,9 +101,58 @@ describe('SpacesService access control', () => {
       privacy: SpacePrivacy.PRIVATE,
       createdBy: 'another-user',
     });
-
     await expect(service.sourcesInSpace('space-1', actor))
       .rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('does not expose school-wide sources when the role lacks SCHOOL scope', async () => {
+    const { service } = makeService(
+      { privacy: SpacePrivacy.SCHOOL },
+      [{ id: 'school-source', groups: [] }],
+    );
+
+    await expect(
+      service.sourcesInSpace('space-1', {
+        ...actor,
+        documentScopes: ['ASSIGNED_SPACES'],
+      }),
+    ).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('only exposes sources assigned to the user through groups when using ASSIGNED_SPACES scope', async () => {
+    const { service } = makeService(
+      { privacy: SpacePrivacy.GROUPS },
+      [
+        { id: 'member-source', groups: [{ id: groupId } as DocumentGroup] },
+        { id: 'other-source', groups: [{ id: 'group-2' } as DocumentGroup] },
+      ],
+      [groupId],
+      true,
+    );
+
+    const result = await service.sourcesInSpace('space-1', {
+      ...actor,
+      documentScopes: ['ASSIGNED_SPACES'],
+    });
+
+    expect(result.map((source) => source.id)).toEqual(['member-source']);
+  });
+
+  it('limits OWN_DOCUMENTS scope to sources uploaded by the current user', async () => {
+    const { service } = makeService(
+      { privacy: SpacePrivacy.PRIVATE, createdBy: actor.id },
+      [
+        { id: 'own-source', uploadedBy: actor.id, groups: [] },
+        { id: 'other-source', uploadedBy: 'another-user', groups: [] },
+      ],
+    );
+
+    const result = await service.sourcesInSpace('space-1', {
+      ...actor,
+      documentScopes: ['OWN_DOCUMENTS'],
+    });
+
+    expect(result.map((source) => source.id)).toEqual(['own-source']);
   });
 
   it('rejects uploads without a group in a group-restricted space', async () => {

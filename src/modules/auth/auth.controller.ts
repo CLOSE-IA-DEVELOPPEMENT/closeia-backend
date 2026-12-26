@@ -1,4 +1,13 @@
-import { Body, Controller, Get, HttpCode, Patch, Post } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
@@ -12,6 +21,8 @@ import { ReqMeta } from '../../common/decorators/request-meta.decorator';
 import type { RequestMeta } from '../../common/decorators/request-meta.decorator';
 import { ChangeAccountPasswordDto } from './dto/change-account-password.dto';
 import { UpdateAccountProfileDto } from './dto/update-account-profile.dto';
+import { ResetPasswordDto } from './dto/reset-password.dto';
+import { Permissions } from '../../common/decorators/permissions.decorator';
 
 @ApiTags('auth')
 @Controller('auth')
@@ -42,6 +53,26 @@ export class AuthController {
   @HttpCode(200)
   login(@Body() dto: PasswordLoginDto, @ReqMeta() meta: RequestMeta) {
     return this.auth.loginWithPassword(dto, meta);
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @Post('password-reset')
+  @HttpCode(200)
+  resetPassword(@Body() dto: ResetPasswordDto) {
+    return this.auth.resetPassword(dto);
+  }
+
+  @ApiBearerAuth()
+  @Permissions('users.write')
+  @Throttle({ default: { limit: 3, ttl: 60_000 } })
+  @Post('users/:id/access-email')
+  @HttpCode(200)
+  sendAccountAccessEmail(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.auth.sendAccountAccessEmail(id, actor);
   }
 
   @ApiBearerAuth()

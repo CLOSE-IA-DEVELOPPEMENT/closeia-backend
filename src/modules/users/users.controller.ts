@@ -14,6 +14,7 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { Throttle } from '@nestjs/throttler';
 import {
   CurrentUser,
   type AuthenticatedUser,
@@ -92,6 +93,17 @@ export class UsersController {
     @CurrentUser() actor: AuthenticatedUser,
   ) {
     return this.users.setAdminUserStatus(id, dto.status, actor);
+  }
+
+  @Post(':id/resend-invitation')
+  @HttpCode(HttpStatus.OK)
+  @Permissions('users.write')
+  @Throttle({ default: { limit: 3, ttl: 60_000 } })
+  resendInvitation(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.users.resendInvitation(id, actor);
   }
 
   @Delete(':id')
