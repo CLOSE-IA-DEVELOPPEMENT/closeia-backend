@@ -1,9 +1,21 @@
 import { Module } from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { RagModule } from '../../rag/rag.module';
+import { SpacesModule } from '../spaces/spaces.module';
+import { ConversationMessage } from './entities/conversation-message.entity';
+import { Conversation } from './entities/conversation.entity';
 import { ConversationsService } from './conversations.service';
 import { ConversationsController } from './conversations.controller';
+import { MessagesController } from './messages.controller';
 
 @Module({
-  controllers: [ConversationsController],
+  imports: [
+    TypeOrmModule.forFeature([Conversation, ConversationMessage]),
+    SpacesModule,
+    RagModule,
+  ],
+  controllers: [ConversationsController, MessagesController],
   providers: [ConversationsService],
+  exports: [ConversationsService],
 })
 export class ConversationsModule {}

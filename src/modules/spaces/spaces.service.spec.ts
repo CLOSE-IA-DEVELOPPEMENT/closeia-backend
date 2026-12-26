@@ -41,7 +41,9 @@ describe('SpacesService access control', () => {
       where: jest.fn().mockReturnThis(),
       andWhere: jest.fn().mockReturnThis(),
       select: jest.fn().mockReturnThis(),
-      getRawMany: jest.fn().mockResolvedValue(memberGroupIds.map((id) => ({ id }))),
+      getRawMany: jest
+        .fn()
+        .mockResolvedValue(memberGroupIds.map((id) => ({ id }))),
     };
     const sourceQuery = {
       innerJoin: jest.fn().mockReturnThis(),
@@ -85,15 +87,22 @@ describe('SpacesService access control', () => {
   }
 
   it('only returns ungrouped school sources and sources assigned to the member', async () => {
-    const { service } = makeService({}, [
-      { id: 'public-source', groups: [] },
-      { id: 'member-source', groups: [{ id: groupId } as DocumentGroup] },
-      { id: 'other-source', groups: [{ id: 'group-2' } as DocumentGroup] },
-    ], [groupId]);
+    const { service } = makeService(
+      {},
+      [
+        { id: 'public-source', groups: [] },
+        { id: 'member-source', groups: [{ id: groupId } as DocumentGroup] },
+        { id: 'other-source', groups: [{ id: 'group-2' } as DocumentGroup] },
+      ],
+      [groupId],
+    );
 
     const result = await service.sourcesInSpace('space-1', actor);
 
-    expect(result.map((source) => source.id)).toEqual(['public-source', 'member-source']);
+    expect(result.map((source) => source.id)).toEqual([
+      'public-source',
+      'member-source',
+    ]);
   });
 
   it('does not expose a private space to another school member', async () => {
@@ -101,15 +110,15 @@ describe('SpacesService access control', () => {
       privacy: SpacePrivacy.PRIVATE,
       createdBy: 'another-user',
     });
-    await expect(service.sourcesInSpace('space-1', actor))
-      .rejects.toBeInstanceOf(NotFoundException);
+    await expect(
+      service.sourcesInSpace('space-1', actor),
+    ).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('does not expose school-wide sources when the role lacks SCHOOL scope', async () => {
-    const { service } = makeService(
-      { privacy: SpacePrivacy.SCHOOL },
-      [{ id: 'school-source', groups: [] }],
-    );
+    const { service } = makeService({ privacy: SpacePrivacy.SCHOOL }, [
+      { id: 'school-source', groups: [] },
+    ]);
 
     await expect(
       service.sourcesInSpace('space-1', {
@@ -164,15 +173,17 @@ describe('SpacesService access control', () => {
       size: 8,
     } as Express.Multer.File;
 
-    await expect(service.upload('space-1', file, { groupIds: [] }, actor))
-      .rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.upload('space-1', file, { groupIds: [] }, actor),
+    ).rejects.toBeInstanceOf(BadRequestException);
     expect(storage.upload).not.toHaveBeenCalled();
   });
 
   it('does not enable group-only privacy while a source is unassigned', async () => {
     const { service } = makeService({}, [], [], true);
 
-    await expect(service.update('space-1', { privacy: SpacePrivacy.GROUPS }, actor))
-      .rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.update('space-1', { privacy: SpacePrivacy.GROUPS }, actor),
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 });

@@ -1,5 +1,20 @@
-import { Injectable, Logger } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export type RagChatEvent =
+  | { type: 'text'; delta: string }
+  | { type: 'references'; references: unknown[] }
+  | { type: 'insufficient' }
+  | { type: 'done' }
+  | { type: 'error'; code?: string; message: string };
 
 @Injectable()
 export class RagService {
@@ -8,8 +23,136 @@ export class RagService {
   private readonly ragApiKey?: string;
 
   constructor(config: ConfigService) {
-    this.ragUrl = (config.get<string>('RAG_URL', 'http://localhost:8000')).replace(/\/+$/, '');
+    this.ragUrl = config
+      .get<string>('RAG_URL', 'http://localhost:8000')
+      .replace(/\/+$/, '');
     this.ragApiKey = config.get<string>('RAG_API_KEY') || undefined;
+  }
+
+  async *streamChat(params: {
+    question: string;
+    spaceIds: string[];
+    sourceIds: string[];
+    conversationId: string;
+    history: { role: 'user' | 'assistant'; content: string }[];
+    signal: AbortSignal;
+  }): AsyncGenerator<RagChatEvent> {
+    const headers: Record<string, string> = {
+      Accept: 'text/event-stream',
+      'Content-Type': 'application/json',
+    };
+    if (this.ragApiKey) headers['X-RAG-API-Key'] = this.ragApiKey;
+
+    let response: Response;
+    try {
+      response = await fetch(`${this.ragUrl}/v1/rag/chat/stream`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          question: params.question,
+          space_ids: params.spaceIds,
+          source_ids: params.sourceIds,
+          conversation_id: params.conversationId,
+          history: params.history,
+        }),
+        signal: AbortSignal.any([params.signal, AbortSignal.timeout(120_000)]),
+      });
+    } catch (error) {
+      if (params.signal.aborted) throw error;
+      this.logger.error(
+        `Connexion au flux RAG impossible: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      throw new ServiceUnavailableException(
+        'Le service de génération est indisponible.',
+      );
+    }
+
+    if (!response.ok) {
+      const detail = await response.text();
+      this.logger.warn(`Flux RAG refusé (${response.status}): ${detail}`);
+      throw new ServiceUnavailableException(
+        'Le service de génération est indisponible.',
+      );
+    }
+    if (!response.body) {
+      throw new ServiceUnavailableException(
+        'Le service de génération ne renvoie aucun flux.',
+      );
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let eventName = '';
+    let dataLines: string[] = [];
+    const dispatch = (): RagChatEvent | null => {
+      const name = eventName;
+      const data = dataLines.join('\n');
+      eventName = '';
+      dataLines = [];
+      if (!name) return null;
+      let payload: unknown;
+      try {
+        payload = data ? JSON.parse(data) : {};
+      } catch {
+        return null;
+      }
+      if (name === 'text' && isRecord(payload)) {
+        const delta = payload.delta ?? payload.text;
+        return typeof delta === 'string' ? { type: 'text', delta } : null;
+      }
+      if (name === 'references' && Array.isArray(payload)) {
+        return {
+          type: 'references',
+          references: payload,
+        };
+      }
+      if (name === 'insufficient') return { type: 'insufficient' };
+      if (name === 'done') return { type: 'done' };
+      if (name === 'error' && isRecord(payload)) {
+        return {
+          type: 'error',
+          code: typeof payload.code === 'string' ? payload.code : undefined,
+          message:
+            typeof payload.message === 'string'
+              ? payload.message
+              : 'Échec du RAG.',
+        };
+      }
+      return null;
+    };
+    const processLine = (line: string): RagChatEvent | null => {
+      if (line === '') return dispatch();
+      if (line.startsWith(':')) return null;
+      const separator = line.indexOf(':');
+      const field = separator < 0 ? line : line.slice(0, separator);
+      let value = separator < 0 ? '' : line.slice(separator + 1);
+      if (value.startsWith(' ')) value = value.slice(1);
+      if (field === 'event') eventName = value;
+      if (field === 'data') dataLines.push(value);
+      return null;
+    };
+
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r\n|\n|\r/);
+        buffer = lines.pop() ?? '';
+        for (const line of lines) {
+          const event = processLine(line);
+          if (event) yield event;
+        }
+      }
+      buffer += decoder.decode();
+      if (buffer) processLine(buffer);
+      const finalEvent = dispatch();
+      if (finalEvent) yield finalEvent;
+    } finally {
+      await reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    }
   }
 
   async ingest(params: {
@@ -43,9 +186,12 @@ export class RagService {
       });
       if (!response.ok) {
         const detail = await response.text();
-        this.logger.warn(`Ingestion RAG échouée (${response.status}): ${detail}`);
+        this.logger.warn(
+          `Ingestion RAG échouée (${response.status}): ${detail}`,
+        );
         return false;
       }
+
       this.logger.log(
         `Source ${params.sourceId} indexée dans l’espace ${params.spaceId} par le RAG.`,
       );
