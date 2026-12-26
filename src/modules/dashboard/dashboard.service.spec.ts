@@ -3,6 +3,7 @@ import ExcelJS from 'exceljs';
 import type { Repository, SelectQueryBuilder } from 'typeorm';
 import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { School } from '../schools/entities/school.entity';
+import { SourceStatus } from '../spaces/entities/document-source.entity';
 import { User, UserStatus } from '../users/entities/user.entity';
 import { DashboardService } from './dashboard.service';
 
@@ -11,6 +12,7 @@ function queryBuilder(rows: object[]) {
     select: jest.fn(),
     addSelect: jest.fn(),
     leftJoin: jest.fn(),
+    innerJoin: jest.fn(),
     groupBy: jest.fn(),
     addGroupBy: jest.fn(),
     where: jest.fn(),
@@ -23,6 +25,7 @@ function queryBuilder(rows: object[]) {
     'select',
     'addSelect',
     'leftJoin',
+    'innerJoin',
     'groupBy',
     'addGroupBy',
     'where',
@@ -36,6 +39,17 @@ function queryBuilder(rows: object[]) {
 }
 
 describe('DashboardService', () => {
+  const sourcesRepository = (
+    statusRows: object[] = [],
+    issueRows: object[] = [],
+  ) => ({
+    createQueryBuilder: jest
+      .fn()
+      .mockReturnValueOnce(queryBuilder(statusRows))
+      .mockReturnValueOnce(queryBuilder(issueRows)),
+  });
+  const spacesRepository = () => ({ count: jest.fn().mockResolvedValue(0) });
+
   const actor = (overrides: Partial<AuthenticatedUser> = {}): AuthenticatedUser => ({
     id: 'admin-1',
     email: 'admin@example.org',
@@ -74,7 +88,27 @@ describe('DashboardService', () => {
     const schools = {
       createQueryBuilder: jest.fn().mockReturnValueOnce(schoolStatusQuery).mockReturnValueOnce(recentSchoolsQuery),
     } as unknown as Repository<School>;
-    const service = new DashboardService(users, schools);
+    const spaces = spacesRepository();
+    const sources = sourcesRepository(
+      [
+        { status: SourceStatus.AVAILABLE, count: '6' },
+        { status: SourceStatus.ERROR, count: '1' },
+        { status: SourceStatus.PROCESSING, count: '2' },
+      ],
+      [{
+        id: 'source-1',
+        spaceId: 'space-1',
+        spaceName: 'Cours',
+        title: 'Cours.pdf',
+        updatedAt: new Date('2026-11-20T08:00:00.000Z'),
+      }],
+    );
+    const service = new DashboardService(
+      users as Repository<User>,
+      schools as Repository<School>,
+      spaces as unknown as Repository<never>,
+      sources as unknown as Repository<never>,
+    );
 
     const summary = await service.getSummary(actor(), new Date('2026-11-20T09:00:00.000Z'));
 
@@ -92,6 +126,13 @@ describe('DashboardService', () => {
       name: 'Établissement test',
       userCount: 8,
     });
+    expect(summary.sources).toMatchObject({
+      total: 9,
+      available: 6,
+      processing: 2,
+      error: 1,
+      recentErrors: [{ title: 'Cours.pdf', spaceName: 'Cours' }],
+    });
   });
 
   it('restricts school administrators to their own establishment', async () => {
@@ -105,7 +146,13 @@ describe('DashboardService', () => {
     const schools = {
       createQueryBuilder: jest.fn().mockReturnValueOnce(schoolStatusQuery).mockReturnValueOnce(recentSchoolsQuery),
     } as unknown as Repository<School>;
-    const service = new DashboardService(users, schools);
+    const sourceBuilders = sourcesRepository();
+    const service = new DashboardService(
+      users,
+      schools,
+      spacesRepository() as unknown as Repository<never>,
+      sourceBuilders as unknown as Repository<never>,
+    );
 
     const summary = await service.getSummary(
       actor({ roles: ['SCHOOL_ADMIN'], schoolId: 'school-1' }),
@@ -119,12 +166,21 @@ describe('DashboardService', () => {
     expect(schoolStatusQuery.where).toHaveBeenCalledWith('school.id = :schoolId', {
       schoolId: 'school-1',
     });
+    expect(sourceBuilders.createQueryBuilder.mock.results[0].value.andWhere).toHaveBeenCalledWith(
+      'space.schoolId = :schoolId',
+      { schoolId: 'school-1' },
+    );
   });
 
   it('rejects non-platform users without an establishment scope', async () => {
     const users = { createQueryBuilder: jest.fn() } as unknown as Repository<User>;
     const schools = { createQueryBuilder: jest.fn() } as unknown as Repository<School>;
-    const service = new DashboardService(users, schools);
+    const service = new DashboardService(
+      users,
+      schools,
+      spacesRepository() as unknown as Repository<never>,
+      sourcesRepository() as unknown as Repository<never>,
+    );
 
     await expect(
       service.getSummary(actor({ roles: ['SCHOOL_ADMIN'], schoolId: null })),
@@ -143,7 +199,12 @@ describe('DashboardService', () => {
     const schools = {
       createQueryBuilder: jest.fn().mockReturnValueOnce(schoolStatusQuery).mockReturnValueOnce(recentSchoolsQuery),
     } as unknown as Repository<School>;
-    const service = new DashboardService(users, schools);
+    const service = new DashboardService(
+      users,
+      schools,
+      spacesRepository() as unknown as Repository<never>,
+      sourcesRepository(),
+    );
 
     const content = await service.exportExcel(actor());
     const workbook = new ExcelJS.Workbook();
@@ -152,8 +213,10 @@ describe('DashboardService', () => {
     expect(workbook.worksheets.map((worksheet) => worksheet.name)).toEqual([
       'Synthèse',
       'Inscriptions',
+      'Documents',
       'Établissements',
     ]);
     expect(workbook.getWorksheet('Synthèse')?.getCell('B6').value).toBe(1);
+    expect(workbook.getWorksheet('Documents')?.getCell('B2').value).toBe(0);
   });
 });

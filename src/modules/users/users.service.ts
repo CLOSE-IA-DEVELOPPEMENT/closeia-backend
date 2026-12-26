@@ -45,6 +45,16 @@ export interface AdminUserView {
   welcomeEmailSent?: boolean;
 }
 
+export interface PasswordRecoveryTarget {
+  id: string;
+  email: string;
+  firstName: string;
+  lastName: string;
+  status: UserStatus;
+  tokenVersion: number;
+  hasLocalPassword: boolean;
+}
+
 export interface AccountProfileView {
   id: string;
   email: string;
@@ -134,7 +144,9 @@ export class UsersService {
         code: role.code,
         name: role.name,
       })),
-      school: user.school ? { id: user.school.id, name: user.school.name } : null,
+      school: user.school
+        ? { id: user.school.id, name: user.school.name }
+        : null,
       status: user.status,
       createdAt: user.createdAt,
       lastLoginAt: user.lastLoginAt,
@@ -143,7 +155,10 @@ export class UsersService {
     };
   }
 
-  async updateOwnAccountProfile(id: string, update: AccountNameUpdate): Promise<AccountProfileView> {
+  async updateOwnAccountProfile(
+    id: string,
+    update: AccountNameUpdate,
+  ): Promise<AccountProfileView> {
     const user = await this.users.findOneBy({ id });
     if (!user) throw new NotFoundException('Compte introuvable.');
     user.firstName = update.firstName;
@@ -236,6 +251,100 @@ export class UsersService {
     if (!user) throw new NotFoundException('Utilisateur introuvable.');
     this.assertInScope(user, actor);
     return this.toAdminUserView(user);
+  }
+
+  async resendInvitation(
+    id: string,
+    actor: AuthenticatedUser,
+  ): Promise<{ sent: true }> {
+    const user = await this.users.findOne({
+      where: { id },
+      relations: { school: true, assignments: { role: true } },
+    });
+    if (!user) throw new NotFoundException('Utilisateur introuvable.');
+    this.assertInScope(user, actor);
+    if (user.status !== UserStatus.INVITED) {
+      throw new BadRequestException(
+        'Une invitation ne peut être renvoyée qu’à un compte en attente.',
+      );
+    }
+    if (!user.school || !user.assignments?.length) {
+      throw new BadRequestException(
+        'Le compte doit avoir un établissement et un rôle avant l’envoi de l’invitation.',
+      );
+    }
+
+    const assignment = user.assignments[0];
+    await this.welcomeEmail.sendWelcome({
+      email: user.email,
+      firstName: user.firstName,
+      lastName: user.lastName,
+      roleCode: assignment.role.code,
+      roleName: assignment.role.name,
+      schoolName: user.school.name,
+    });
+    return { sent: true };
+  }
+
+  async getPasswordRecoveryTarget(
+    id: string,
+    actor: AuthenticatedUser,
+  ): Promise<PasswordRecoveryTarget> {
+    const user = await this.users
+      .createQueryBuilder('user')
+      .addSelect('user.passwordHash')
+      .where('user.id = :id', { id })
+      .getOne();
+    if (!user) throw new NotFoundException('Utilisateur introuvable.');
+    this.assertInScope(user, actor);
+    return {
+      id: user.id,
+      email: user.email,
+      firstName: user.firstName,
+      lastName: user.lastName,
+      status: user.status,
+      tokenVersion: user.tokenVersion,
+      hasLocalPassword: Boolean(user.passwordHash),
+    };
+  }
+
+  sendPasswordResetEmail(
+    target: PasswordRecoveryTarget,
+    resetUrl: string,
+  ): Promise<void> {
+    return this.welcomeEmail.sendPasswordReset({
+      email: target.email,
+      firstName: target.firstName,
+      resetUrl,
+    });
+  }
+
+  sendGoogleRecoveryEmail(target: PasswordRecoveryTarget): Promise<void> {
+    return this.welcomeEmail.sendPasswordReset({
+      email: target.email,
+      firstName: target.firstName,
+    });
+  }
+
+  async setPasswordFromReset(
+    id: string,
+    expectedTokenVersion: number,
+    passwordHash: string,
+  ): Promise<void> {
+    const result = await this.users.update(
+      { id, tokenVersion: expectedTokenVersion },
+      {
+        passwordHash,
+        tokenVersion: expectedTokenVersion + 1,
+        failedLoginCount: 0,
+        lockedUntil: null,
+      },
+    );
+    if (result.affected !== 1) {
+      throw new BadRequestException(
+        'Ce lien de réinitialisation est invalide ou a déjà été utilisé.',
+      );
+    }
   }
 
   listAssignableRoles(actor: AuthenticatedUser) {
@@ -628,7 +737,9 @@ export class UsersService {
   }
 
   /** Compte déjà présent : même e-mail, ou même identité Google si l'adresse a changé. */
-  private async locateGoogleUser(input: GoogleProfileInput): Promise<User | null> {
+  private async locateGoogleUser(
+    input: GoogleProfileInput,
+  ): Promise<User | null> {
     let user = await this.users.findOneBy({ email: input.email });
     if (user) {
       if (user.googleSub && user.googleSub !== input.sub) {

@@ -1,4 +1,8 @@
-import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { AppException, ErrorCode } from '../../common/filters/app-exception';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
@@ -25,11 +29,20 @@ describe('AuthService password login', () => {
     registerSuccessfulLogin: jest.fn(),
     findExistingForGoogle: jest.fn(),
     findOrCreateFromGoogle: jest.fn(),
+    getPasswordRecoveryTarget: jest.fn(),
+    sendPasswordResetEmail: jest.fn(),
+    sendGoogleRecoveryEmail: jest.fn(),
+    resendInvitation: jest.fn(),
+    setPasswordFromReset: jest.fn(),
   };
   const google = { verify: jest.fn(), exchangeCode: jest.fn() };
   const roles = { getUserAccess: jest.fn() };
   const sessions = { create: jest.fn(), revokeAll: jest.fn() };
-  const jwt = { signAsync: jest.fn(), decode: jest.fn() };
+  const jwt = {
+    signAsync: jest.fn(),
+    verifyAsync: jest.fn(),
+    decode: jest.fn(),
+  };
 
   const user = (passwordHash: string): User =>
     ({
@@ -73,7 +86,13 @@ describe('AuthService password login', () => {
         { provide: GoogleVerifierService, useValue: google },
         { provide: SessionsService, useValue: sessions },
         { provide: JwtService, useValue: jwt },
-        { provide: ConfigService, useValue: { get: jest.fn() } },
+        {
+          provide: ConfigService,
+          useValue: {
+            get: jest.fn(),
+            getOrThrow: () => 'https://web.closeia.example',
+          },
+        },
       ],
     }).compile();
 
@@ -162,7 +181,11 @@ describe('AuthService password login', () => {
   it('changes the password, revokes prior sessions, and creates a replacement session', async () => {
     const passwordHash = await argon2.hash('Current-Admin-Password-2026');
     const existing = user(passwordHash);
-    const updated = { ...existing, passwordHash: 'new-argon-hash', tokenVersion: 1 };
+    const updated = {
+      ...existing,
+      passwordHash: 'new-argon-hash',
+      tokenVersion: 1,
+    };
     users.findByIdWithPassword.mockResolvedValue(existing);
     users.updateOwnPasswordHash.mockResolvedValue(updated);
     sessions.revokeAll.mockResolvedValue(undefined);
@@ -176,7 +199,10 @@ describe('AuthService password login', () => {
       'user-id',
       expect.any(String),
     );
-    expect(sessions.revokeAll).toHaveBeenCalledWith('user-id', 'PASSWORD_CHANGED');
+    expect(sessions.revokeAll).toHaveBeenCalledWith(
+      'user-id',
+      'PASSWORD_CHANGED',
+    );
     expect(result).toMatchObject({
       accessToken: 'signed-jwt',
       user: { email: 'admin@school.example' },
@@ -207,7 +233,11 @@ describe('AuthService password login', () => {
     });
     schools.allowedDomains.mockResolvedValue(['school.example']);
     schools.resolveFromEmail.mockResolvedValue({
-      parsed: { email: 'student@school.example', firstName: 'Ada', lastName: 'Lovelace' },
+      parsed: {
+        email: 'student@school.example',
+        firstName: 'Ada',
+        lastName: 'Lovelace',
+      },
       school: { id: 'school-id', code: 'ISI' },
     });
     users.findExistingForGoogle.mockResolvedValue(user(''));
@@ -218,11 +248,17 @@ describe('AuthService password login', () => {
       documentScopes: ['SCHOOL'],
     });
 
-    const result = await service.loginWithGoogle({ idToken: 'google-id-token', client: 'mobile' });
+    const result = await service.loginWithGoogle({
+      idToken: 'google-id-token',
+      client: 'mobile',
+    });
 
     expect(result.accessToken).toBe('signed-jwt');
     expect(users.findExistingForGoogle).toHaveBeenCalledWith(
-      expect.objectContaining({ email: 'student@school.example', sub: 'google-sub' }),
+      expect.objectContaining({
+        email: 'student@school.example',
+        sub: 'google-sub',
+      }),
     );
     expect(users.findOrCreateFromGoogle).not.toHaveBeenCalled();
     expect(sessions.create).toHaveBeenCalledWith(
@@ -238,7 +274,11 @@ describe('AuthService password login', () => {
     });
     schools.allowedDomains.mockResolvedValue(['school.example']);
     schools.resolveFromEmail.mockResolvedValue({
-      parsed: { email: 'unknown@school.example', firstName: 'In', lastName: 'Connu' },
+      parsed: {
+        email: 'unknown@school.example',
+        firstName: 'In',
+        lastName: 'Connu',
+      },
       school: { id: 'school-id', code: 'ISI' },
     });
     users.findExistingForGoogle.mockResolvedValue(null);
@@ -253,5 +293,121 @@ describe('AuthService password login', () => {
     });
     expect(users.findOrCreateFromGoogle).not.toHaveBeenCalled();
     expect(sessions.create).not.toHaveBeenCalled();
+  });
+
+  it('sends a short-lived reset link to a local-password account', async () => {
+    users.getPasswordRecoveryTarget.mockResolvedValue({
+      id: 'target-user',
+      email: 'admin@example.org',
+      firstName: 'Admin',
+      status: UserStatus.ACTIVE,
+      tokenVersion: 3,
+      hasLocalPassword: true,
+    });
+
+    await expect(
+      service.sendAccountAccessEmail('target-user', { id: 'admin' } as never),
+    ).resolves.toEqual({ sent: true });
+
+    expect(jwt.signAsync).toHaveBeenCalledWith(
+      { sub: 'target-user', ver: 3, purpose: 'password-reset' },
+      { audience: 'closeia-password-reset', expiresIn: '30m' },
+    );
+    expect(users.sendPasswordResetEmail).toHaveBeenCalledWith(
+      expect.objectContaining({ email: 'admin@example.org' }),
+      'https://web.closeia.example/reset-password#token=signed-jwt',
+    );
+  });
+
+  it('keeps invited accounts on the existing welcome-email flow', async () => {
+    const actor = { id: 'admin' };
+    users.getPasswordRecoveryTarget.mockResolvedValue({
+      id: 'invited-user',
+      status: UserStatus.INVITED,
+      hasLocalPassword: false,
+    });
+
+    await service.sendAccountAccessEmail('invited-user', actor as never);
+
+    expect(users.resendInvitation).toHaveBeenCalledWith('invited-user', actor);
+    expect(users.sendGoogleRecoveryEmail).not.toHaveBeenCalled();
+  });
+
+  it('sends Google recovery instructions to accounts without a local password', async () => {
+    const target = {
+      id: 'google-user',
+      status: UserStatus.ACTIVE,
+      hasLocalPassword: false,
+    };
+    users.getPasswordRecoveryTarget.mockResolvedValue(target);
+
+    await service.sendAccountAccessEmail('google-user', {
+      id: 'admin',
+    } as never);
+
+    expect(users.sendGoogleRecoveryEmail).toHaveBeenCalledWith(target);
+    expect(users.sendPasswordResetEmail).not.toHaveBeenCalled();
+  });
+
+  it('hashes the new password, revokes sessions and rejects reused reset tokens', async () => {
+    jwt.verifyAsync.mockResolvedValue({
+      sub: 'target-user',
+      ver: 5,
+      purpose: 'password-reset',
+    });
+    users.findByIdWithPassword.mockResolvedValue({
+      id: 'target-user',
+      passwordHash: 'old-hash',
+      tokenVersion: 5,
+    });
+
+    await expect(
+      service.resetPassword({
+        token: 'signed-jwt',
+        newPassword: 'Correct-Horse-42',
+      }),
+    ).resolves.toEqual({ reset: true });
+    expect(jwt.verifyAsync).toHaveBeenCalledWith(
+      'signed-jwt',
+      expect.objectContaining({
+        audience: 'closeia-password-reset',
+        issuer: 'spacehub',
+        algorithms: ['HS256'],
+      }),
+    );
+    expect(users.setPasswordFromReset).toHaveBeenCalledWith(
+      'target-user',
+      5,
+      expect.stringMatching(/^\$argon2id\$/),
+    );
+    expect(sessions.revokeAll).toHaveBeenCalledWith(
+      'target-user',
+      'PASSWORD_RESET',
+    );
+
+    users.findByIdWithPassword.mockResolvedValue({
+      id: 'target-user',
+      passwordHash: 'new-hash',
+      tokenVersion: 6,
+    });
+    await expect(
+      service.resetPassword({
+        token: 'signed-jwt',
+        newPassword: 'Another-Correct-42',
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(users.setPasswordFromReset).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects invalid and expired reset tokens', async () => {
+    jwt.verifyAsync.mockRejectedValue(new Error('expired'));
+
+    await expect(
+      service.resetPassword({
+        token: 'expired-jwt',
+        newPassword: 'Correct-Horse-42',
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(users.findByIdWithPassword).not.toHaveBeenCalled();
   });
 });
