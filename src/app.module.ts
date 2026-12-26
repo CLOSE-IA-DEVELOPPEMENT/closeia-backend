@@ -18,6 +18,8 @@ import { StorageModule } from './storage/storage.module'; // <-- Ajouté
 import { EurekaRegistrationService } from './eureka/eureka-registration.service';
 import { GroupsModule } from './modules/groups/groups.module';
 import { SpacesModule } from './modules/spaces/spaces.module';
+import { ConversationsModule } from './modules/conversations/conversations.module';
+import { ReferencesModule } from './modules/references/references.module';
 
 @Module({
   imports: [
@@ -38,6 +40,8 @@ import { SpacesModule } from './modules/spaces/spaces.module';
     DashboardModule,
     GroupsModule,
     SpacesModule,
+    ConversationsModule,
+    ReferencesModule,
     AuthModule,
     HealthModule,
   ],
