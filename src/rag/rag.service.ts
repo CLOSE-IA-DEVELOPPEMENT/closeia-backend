@@ -13,7 +13,7 @@ export type RagChatEvent =
   | { type: 'text'; delta: string }
   | { type: 'references'; references: unknown[] }
   | { type: 'insufficient' }
-  | { type: 'done' }
+  | { type: 'done'; provider?: string; model?: string }
   | { type: 'error'; code?: string; message: string };
 
 @Injectable()
@@ -108,7 +108,14 @@ export class RagService {
         };
       }
       if (name === 'insufficient') return { type: 'insufficient' };
-      if (name === 'done') return { type: 'done' };
+      if (name === 'done' && isRecord(payload)) {
+        return {
+          type: 'done',
+          provider:
+            typeof payload.provider === 'string' ? payload.provider : undefined,
+          model: typeof payload.model === 'string' ? payload.model : undefined,
+        };
+      }
       if (name === 'error' && isRecord(payload)) {
         return {
           type: 'error',

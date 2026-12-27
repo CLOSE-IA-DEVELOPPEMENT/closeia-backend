@@ -1,0 +1,172 @@
+import { BadRequestException, NotFoundException } from '@nestjs/common';
+import type { DataSource, Repository } from 'typeorm';
+import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
+import { RagService } from '../../rag/rag.service';
+import { SpacesService } from '../spaces/spaces.service';
+import { ConversationsService } from './conversations.service';
+import { ConversationMessage } from './entities/conversation-message.entity';
+import { Conversation } from './entities/conversation.entity';
+
+describe('ConversationsService reported messages', () => {
+  const schoolId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const actor: AuthenticatedUser = {
+    id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    email: 'admin@example.test',
+    schoolId,
+    roles: ['SCHOOL_ADMIN'],
+    permissions: ['conversations.read'],
+    documentScopes: [],
+    sessionId: 'session',
+  };
+  const reportedAt = new Date('2026-12-12T10:20:00.000Z');
+  const rawReport = {
+    id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+    answer: 'Réponse signalée',
+    reportedAt,
+    answeredAt: new Date('2026-12-12T10:19:59.000Z'),
+    modelProvider: 'google',
+    modelName: 'gemini-3.8-flash',
+    conversationId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+    conversationTitle: 'Question sur les examens',
+    userId: actor.id,
+    userEmail: actor.email,
+    userFirstName: 'Awa',
+    userLastName: 'Diallo',
+    schoolName: 'Institut Exemple',
+    question: 'Quelle est la date de l’examen ?',
+  };
+
+  function setup(reportFound = true) {
+    const countQuery = { getCount: jest.fn().mockResolvedValue(1) };
+    const reportQuery = {
+      innerJoin: jest.fn().mockReturnThis(),
+      leftJoin: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      clone: jest.fn().mockReturnValue(countQuery),
+      getOne: jest
+        .fn()
+        .mockResolvedValue(reportFound ? { id: rawReport.id } : null),
+      select: jest.fn().mockReturnThis(),
+      addSelect: jest.fn((selection: unknown) => {
+        if (typeof selection === 'function') selection(questionQuery);
+        return reportQuery;
+      }),
+      orderBy: jest.fn().mockReturnThis(),
+      addOrderBy: jest.fn().mockReturnThis(),
+      skip: jest.fn().mockReturnThis(),
+      take: jest.fn().mockReturnThis(),
+      getRawMany: jest.fn().mockResolvedValue([rawReport]),
+    };
+    const questionQuery = {
+      select: jest.fn().mockReturnThis(),
+      from: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      orderBy: jest.fn().mockReturnThis(),
+      addOrderBy: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockReturnThis(),
+    };
+    const messages = {
+      createQueryBuilder: jest.fn((alias: string) =>
+        alias === 'message' ? reportQuery : questionQuery,
+      ),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
+    };
+    const service = new ConversationsService(
+      {} as Repository<Conversation>,
+      messages as unknown as Repository<ConversationMessage>,
+      {} as DataSource,
+      {} as SpacesService,
+      {} as RagService,
+    );
+    return { service, reportQuery, questionQuery, countQuery, messages };
+  }
+
+  it('returns the reported answer with its preceding question, user and model', async () => {
+    const { service, reportQuery, questionQuery } = setup();
+
+    const result = await service.listReportedMessages(actor, {
+      page: 2,
+      limit: 10,
+      from: '2026-12-01T00:00:00.000Z',
+      to: '2027-01-01T00:00:00.000Z',
+      search: 'examen',
+    });
+
+    expect(result.items[0]).toEqual({
+      id: rawReport.id,
+      question: rawReport.question,
+      answer: rawReport.answer,
+      reportedAt,
+      answeredAt: rawReport.answeredAt,
+      modelProvider: 'google',
+      modelName: 'gemini-3.8-flash',
+      conversation: {
+        id: rawReport.conversationId,
+        title: rawReport.conversationTitle,
+      },
+      user: {
+        id: actor.id,
+        email: actor.email,
+        firstName: 'Awa',
+        lastName: 'Diallo',
+        schoolName: 'Institut Exemple',
+      },
+    });
+    expect(result.meta).toEqual({
+      total: 1,
+      page: 2,
+      limit: 10,
+      totalPages: 1,
+    });
+    expect(reportQuery.andWhere).toHaveBeenCalledWith(
+      'user.schoolId = :actorSchoolId',
+      { actorSchoolId: schoolId },
+    );
+    expect(reportQuery.skip).toHaveBeenCalledWith(10);
+    expect(questionQuery.andWhere).toHaveBeenCalledWith(
+      'question.createdAt < message.createdAt',
+    );
+  });
+
+  it('rejects an invalid date range before querying reports', async () => {
+    const { service, reportQuery } = setup();
+
+    await expect(
+      service.listReportedMessages(actor, {
+        from: '2026-12-13T00:00:00.000Z',
+        to: '2026-12-12T00:00:00.000Z',
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(reportQuery.where).not.toHaveBeenCalled();
+  });
+
+  it('removes the report marker without deleting the conversation message', async () => {
+    const { service, reportQuery, messages } = setup();
+
+    await service.dismissReport(rawReport.id, actor);
+
+    expect(reportQuery.andWhere).toHaveBeenCalledWith(
+      'user.schoolId = :actorSchoolId',
+      { actorSchoolId: schoolId },
+    );
+    expect(messages.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: rawReport.id,
+        role: 'assistant',
+        reportedAt: expect.anything(),
+      }),
+      { reportedAt: null },
+    );
+  });
+
+  it('does not dismiss a report outside the administrator school scope', async () => {
+    const { service, messages } = setup(false);
+
+    await expect(
+      service.dismissReport(rawReport.id, actor),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(messages.update).not.toHaveBeenCalled();
+  });
+});

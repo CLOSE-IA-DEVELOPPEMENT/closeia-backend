@@ -7,6 +7,7 @@ import { Conversation } from './entities/conversation.entity';
 import { ConversationsService } from './conversations.service';
 import { ConversationsController } from './conversations.controller';
 import { MessagesController } from './messages.controller';
+import { ReportedMessagesController } from './reported-messages.controller';
 
 @Module({
   imports: [
@@ -14,7 +15,11 @@ import { MessagesController } from './messages.controller';
     SpacesModule,
     RagModule,
   ],
-  controllers: [ConversationsController, MessagesController],
+  controllers: [
+    ConversationsController,
+    MessagesController,
+    ReportedMessagesController,
+  ],
   providers: [ConversationsService],
   exports: [ConversationsService],
 })

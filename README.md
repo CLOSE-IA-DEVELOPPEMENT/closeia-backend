@@ -54,6 +54,18 @@ Automated tests do not connect to MySQL.
 The dashboard reports only user and establishment data currently persisted by the API;
 it does not display placeholder document, conversation, or activity metrics.
 
+## Chat reports
+
+- `GET /api/admin/conversations/reports` lists reported assistant messages for administrators
+  with the `conversations.read` permission. School administrators are restricted to their
+  establishment; platform administrators can optionally filter by `schoolId`.
+- `DELETE /api/admin/conversations/reports/:id` requires `conversations.write` and removes
+  only the report marker; the conversation and its messages are retained.
+- Supports `page`, `limit` (maximum 100), `search`, and ISO-8601 `from`/`to` date filters.
+- The endpoint returns the reported answer, its preceding user question, user identity,
+  conversation, report timestamps, and the provider/model recorded when the answer was generated.
+- Apply pending database changes with `npm run migration:run` after checking `DATABASE_URL`.
+
 ## Account settings
 
 - `GET /api/auth/me` returns the authenticated user's profile, assigned roles,

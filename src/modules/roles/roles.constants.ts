@@ -15,6 +15,7 @@ export const Permission = {
   GroupsRead: 'groups.read',
   GroupsWrite: 'groups.write',
   ConversationsRead: 'conversations.read',
+  ConversationsWrite: 'conversations.write',
   AuditRead: 'audit.read',
   ChatUse: 'chat.use',
 } as const;
@@ -91,6 +92,7 @@ export const DEFAULT_ROLES: DefaultRoleDefinition[] = [
       Permission.GroupsRead,
       Permission.GroupsWrite,
       Permission.ConversationsRead,
+      Permission.ConversationsWrite,
       Permission.AuditRead,
       Permission.ChatUse,
     ],

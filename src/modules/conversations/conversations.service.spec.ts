@@ -100,7 +100,7 @@ describe('ConversationsService streaming', () => {
       },
       { type: 'text', delta: 'Réponse ' },
       { type: 'text', delta: 'progressive.' },
-      { type: 'done' },
+      { type: 'done', provider: 'google', model: 'gemini-3.8-flash' },
     ];
     const rag = {
       streamChat: jest.fn(async function* () {
@@ -157,6 +157,8 @@ describe('ConversationsService streaming', () => {
         conversationId,
         role: 'assistant',
         content: 'Réponse progressive.',
+        modelProvider: 'google',
+        modelName: 'gemini-3.8-flash',
       }),
     ]);
   });
