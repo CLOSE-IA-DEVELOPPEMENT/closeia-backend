@@ -59,7 +59,9 @@ describe('ConversationsService streaming', () => {
     };
     const messageWriter = {
       create: jest.fn((value) => value),
-      save: jest.fn().mockResolvedValue(undefined),
+      save: jest
+        .fn()
+        .mockResolvedValue([{ id: 'user-message-id' }, { id: 'assistant-message-id' }]),
     };
     const conversationWriter = {
       update: jest.fn().mockResolvedValue(undefined),
@@ -72,7 +74,7 @@ describe('ConversationsService streaming', () => {
     };
     const dataSource = {
       transaction: jest.fn(
-        async (callback: (manager: EntityManager) => Promise<void>) =>
+        async <T>(callback: (manager: EntityManager) => Promise<T>) =>
           callback(manager as EntityManager),
       ),
     };
@@ -141,10 +143,16 @@ describe('ConversationsService streaming', () => {
           id: `${source.sourceKey}~2~12~3`,
           documentId: sourceId,
           spaceId,
+          spaceName: 'Cours',
           page: 3,
           excerpt: 'Extrait cité',
         },
       ],
+    });
+    expect(received.at(-1)).toMatchObject({
+      type: 'done',
+      userMessageId: 'user-message-id',
+      messageId: 'assistant-message-id',
     });
     expect(dataSource.transaction).toHaveBeenCalledTimes(1);
     expect(messageWriter.save).toHaveBeenCalledWith([
@@ -250,5 +258,108 @@ describe('ConversationsService streaming', () => {
       },
     ]);
     expect(dataSource.transaction).not.toHaveBeenCalled();
+  });
+
+  it('forwards the chosen answer language to RAG and localises the insufficient answer', async () => {
+    const { service, rag } = createService();
+    const stream = await service.prepareMessageStream(
+      conversationId,
+      'Where is chapter 3?',
+      actor,
+      new AbortController().signal,
+      'en',
+    );
+    for await (const event of stream) void event;
+    expect(rag.streamChat).toHaveBeenCalledWith(
+      expect.objectContaining({ language: { code: 'en', name: 'English' } }),
+    );
+
+    const empty = createService({ sources: [] });
+    const insufficient = await empty.service.prepareMessageStream(
+      conversationId,
+      'Question',
+      actor,
+      new AbortController().signal,
+      'en',
+    );
+    for await (const event of insufficient) void event;
+    expect(empty.messageWriter.save).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({
+          role: 'assistant',
+          content: expect.stringContaining('I cannot find enough evidence'),
+        }),
+      ]),
+    );
+  });
+
+  it('does not send any language when none is chosen', async () => {
+    const { service, rag } = createService();
+    const stream = await service.prepareMessageStream(
+      conversationId,
+      'Question',
+      actor,
+      new AbortController().signal,
+    );
+    for await (const event of stream) void event;
+    expect(rag.streamChat.mock.calls[0][0]).not.toHaveProperty('language');
+  });
+
+  it('keeps the question and the partial answer when the user stops the answer', async () => {
+    const { service, messageWriter } = createService({
+      events: [
+        { type: 'text', delta: 'Réponse ' },
+        { type: 'text', delta: 'partielle' },
+        { type: 'text', delta: ' jamais lue' },
+        { type: 'done' },
+      ],
+    });
+    const abort = new AbortController();
+    const stream = await service.prepareMessageStream(
+      conversationId,
+      'Question coupée',
+      actor,
+      abort.signal,
+    );
+    let texts = 0;
+    for await (const event of stream) {
+      if (event.type === 'text') texts += 1;
+      if (texts === 2) {
+        abort.abort(); // l'utilisateur appuie sur « Arrêter »
+        break; // le contrôleur arrête de lire le flux
+      }
+    }
+
+    expect(messageWriter.save).toHaveBeenCalledWith([
+      expect.objectContaining({ role: 'user', content: 'Question coupée' }),
+      expect.objectContaining({
+        role: 'assistant',
+        content: 'Réponse partielle',
+        status: 'done',
+      }),
+    ]);
+  });
+
+  it('keeps only the question when the user stops before the first word', async () => {
+    const { service, messageWriter } = createService({
+      events: [{ type: 'text', delta: 'trop tard' }, { type: 'done' }],
+    });
+    const abort = new AbortController();
+    const stream = await service.prepareMessageStream(
+      conversationId,
+      'Question sans réponse',
+      actor,
+      abort.signal,
+    );
+    const iterator = stream[Symbol.asyncIterator]();
+    const first = iterator.next();
+    abort.abort();
+    await first;
+    await iterator.return?.();
+
+    const saved = messageWriter.save.mock.calls.flatMap((call) => call[0]);
+    expect(saved).toEqual([
+      expect.objectContaining({ role: 'user', content: 'Question sans réponse' }),
+    ]);
   });
 });

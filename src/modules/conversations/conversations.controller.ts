@@ -110,6 +110,7 @@ export class ConversationsController {
         dto.question,
         actor,
         abort.signal,
+        dto.language,
       );
     } catch (error) {
       request.off('aborted', close);
@@ -123,6 +124,14 @@ export class ConversationsController {
     response.setHeader('Connection', 'keep-alive');
     response.setHeader('X-Accel-Buffering', 'no');
     response.flushHeaders();
+
+    // Signal de vie toutes les 15 s : la génération peut mettre longtemps à démarrer et
+    // les passerelles ou le mobile coupent une connexion silencieuse.
+    const heartbeat = setInterval(() => {
+      if (!response.writableEnded && !response.destroyed) {
+        response.write(': ping\n\n');
+      }
+    }, 15_000);
 
     try {
       for await (const event of stream) {
@@ -145,6 +154,7 @@ export class ConversationsController {
         );
       }
     } finally {
+      clearInterval(heartbeat);
       request.off('aborted', close);
       response.off('close', close);
       if (!response.writableEnded && !response.destroyed) response.end();

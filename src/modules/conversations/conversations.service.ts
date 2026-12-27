@@ -19,12 +19,15 @@ import type {
   ConversationMessageStatus,
 } from './entities/conversation-message.entity';
 import { Conversation } from './entities/conversation.entity';
+import {
+  CHAT_LANGUAGE_NAMES,
+  insufficientAnswer,
+  type ChatLanguage,
+} from './chat-languages';
 import { CreateConversationDto } from './dto/create-conversation.dto';
 import { UpdateConversationDto } from './dto/update-conversation.dto';
 
 const DEFAULT_TITLE = 'Nouvelle conversation';
-const INSUFFICIENT_ANSWER =
-  'Je ne trouve pas de preuve suffisante dans les documents accessibles pour répondre à cette question.';
 const MAX_PAGE_SIZE = 100;
 
 type PageOptions = { limit?: number; cursor?: string };
@@ -479,6 +482,7 @@ export class ConversationsService {
     question: string,
     actor: AuthenticatedUser,
     signal: AbortSignal,
+    language?: ChatLanguage,
   ): Promise<AsyncIterable<SseEvent>> {
     const conversation = await this.requireConversation(
       conversationId,
@@ -516,10 +520,12 @@ export class ConversationsService {
       conversation,
       question,
       actorId: actor.id,
+      spaceNames: new Map(spaces.map((space) => [space.id, space.name])),
       spaceIds: spaces.map((space) => space.id),
       sourceIds: [...new Set(sources.map((source) => source.sourceKey))],
       sourcesByVersion,
       history,
+      language,
       signal,
     });
   }
@@ -528,10 +534,12 @@ export class ConversationsService {
     conversation: Conversation;
     question: string;
     actorId: string;
+    spaceNames: Map<string, string>;
     spaceIds: string[];
     sourceIds: string[];
     sourcesByVersion: Map<string, DocumentSource>;
     history: { role: 'user' | 'assistant'; content: string }[];
+    language?: ChatLanguage;
     signal: AbortSignal;
   }): AsyncGenerator<SseEvent> {
     if (params.signal.aborted) return;
@@ -540,13 +548,15 @@ export class ConversationsService {
     let references: ChatReference[] = [];
     let status: ConversationMessageStatus = 'done';
     let completed = false;
+    // Une erreur a déjà été signalée au client : on n'enregistre pas un échange à moitié fait.
+    let errored = false;
 
     if (params.sourceIds.length === 0) {
       status = 'insufficient';
       yield { type: 'insufficient' };
-      await this.persistExchange(
+      const ids = await this.persistExchange(
         params,
-        INSUFFICIENT_ANSWER,
+        insufficientAnswer(params.language),
         references,
         status,
         { provider: 'system', model: 'no_readable_sources' },
@@ -555,6 +565,7 @@ export class ConversationsService {
         type: 'done',
         provider: 'system',
         model: 'no_readable_sources',
+        ...ids,
       };
       return;
     }
@@ -568,6 +579,14 @@ export class ConversationsService {
         sourceIds: params.sourceIds,
         conversationId: params.conversation.id,
         history: params.history,
+        ...(params.language
+          ? {
+              language: {
+                code: params.language,
+                name: CHAT_LANGUAGE_NAMES[params.language],
+              },
+            }
+          : {}),
         signal: params.signal,
       })) {
         if (params.signal.aborted) return;
@@ -604,6 +623,7 @@ export class ConversationsService {
                 marker: index + 1,
                 documentId: source.id,
                 spaceId: source.spaceId,
+                spaceName: params.spaceNames.get(source.spaceId) ?? null,
                 documentName: source.title,
                 version: String(version),
                 kind: source.mimeType.startsWith('image/') ? 'image' : 'pdf',
@@ -617,6 +637,7 @@ export class ConversationsService {
           continue;
         }
         if (event.type === 'error') {
+          errored = true;
           yield event;
           return;
         }
@@ -629,8 +650,11 @@ export class ConversationsService {
             modelName = 'insufficient_evidence';
           }
           const content =
-            status === 'insufficient' ? INSUFFICIENT_ANSWER : answer;
+            status === 'insufficient'
+              ? insufficientAnswer(params.language)
+              : answer;
           if (!content.trim()) {
+            errored = true;
             yield {
               type: 'error',
               code: 'EMPTY_CHAT_RESPONSE',
@@ -638,15 +662,22 @@ export class ConversationsService {
             };
             return;
           }
-          await this.persistExchange(params, content, references, status, {
-            provider: modelProvider,
-            model: modelName,
-          });
+          const ids = await this.persistExchange(
+            params,
+            content,
+            references,
+            status,
+            {
+              provider: modelProvider,
+              model: modelName,
+            },
+          );
           completed = true;
           yield {
             type: 'done',
             ...(modelProvider ? { provider: modelProvider } : {}),
             ...(modelName ? { model: modelName } : {}),
+            ...ids,
           };
           return;
         }
@@ -654,6 +685,7 @@ export class ConversationsService {
       }
     } catch (error) {
       if (params.signal.aborted) return;
+      errored = true;
       this.logger.error(
         `Flux de conversation échoué (${params.conversation.id}).`,
         error instanceof Error ? error.stack : String(error),
@@ -667,6 +699,18 @@ export class ConversationsService {
             : 'La réponse n’a pas pu être générée. Réessayez.',
       };
       return;
+    } finally {
+      // L'utilisateur a arrêté la réponse (ou fermé l'application) : on garde la question et le
+      // texte déjà reçu, pour que l'historique reste cohérent.
+      if (params.signal.aborted && !completed && !errored) {
+        await this.persistInterrupted(params, answer, references, status).catch(
+          (error: unknown) =>
+            this.logger.error(
+              `Enregistrement d’une réponse interrompue impossible (${params.conversation.id}).`,
+              error instanceof Error ? error.stack : String(error),
+            ),
+        );
+      }
     }
 
     if (!completed && !params.signal.aborted) {
@@ -676,6 +720,52 @@ export class ConversationsService {
         message: 'Le flux s’est arrêté avant la fin de la réponse.',
       };
     }
+  }
+
+  private async persistInterrupted(
+    params: {
+      conversation: Conversation;
+      question: string;
+      actorId: string;
+      language?: ChatLanguage;
+    },
+    answer: string,
+    references: ChatReference[],
+    status: ConversationMessageStatus,
+  ): Promise<void> {
+    const content =
+      status === 'insufficient' ? insufficientAnswer(params.language) : answer;
+    if (content.trim()) {
+      await this.persistExchange(
+        params,
+        content,
+        status === 'insufficient' ? [] : references,
+        status,
+        { provider: null, model: null },
+      );
+      return;
+    }
+    // Arrêt avant le premier mot : seule la question est gardée.
+    await this.dataSource.transaction(async (manager) => {
+      await manager.getRepository(ConversationMessage).save(
+        manager.getRepository(ConversationMessage).create({
+          conversationId: params.conversation.id,
+          role: 'user',
+          status: 'done',
+          content: params.question,
+          references: [],
+          saved: false,
+          reportedAt: null,
+          createdAt: new Date(),
+        }),
+      );
+      await manager
+        .getRepository(Conversation)
+        .update(
+          { id: params.conversation.id, userId: params.actorId },
+          { updatedAt: new Date() },
+        );
+    });
   }
 
   private async persistExchange(
@@ -688,10 +778,12 @@ export class ConversationsService {
     references: ChatReference[],
     status: ConversationMessageStatus,
     model: { provider: string | null; model: string | null },
-  ): Promise<void> {
+  ): Promise<{ userMessageId: string; messageId: string }> {
     const createdAt = new Date();
-    await this.dataSource.transaction(async (manager) => {
-      await manager.getRepository(ConversationMessage).save([
+    return this.dataSource.transaction(async (manager) => {
+      const [userMessage, assistantMessage] = await manager
+        .getRepository(ConversationMessage)
+        .save([
         manager.getRepository(ConversationMessage).create({
           conversationId: params.conversation.id,
           role: 'user',
@@ -721,6 +813,7 @@ export class ConversationsService {
           { id: params.conversation.id, userId: params.actorId },
           { updatedAt: new Date() },
         );
+      return { userMessageId: userMessage.id, messageId: assistantMessage.id };
     });
   }
 

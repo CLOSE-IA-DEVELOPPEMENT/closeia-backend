@@ -13,7 +13,14 @@ export type RagChatEvent =
   | { type: 'text'; delta: string }
   | { type: 'references'; references: unknown[] }
   | { type: 'insufficient' }
-  | { type: 'done'; provider?: string; model?: string }
+  | {
+      type: 'done';
+      provider?: string;
+      model?: string;
+      // Identifiants des deux messages enregistrés (question, réponse) : ajoutés par ConversationsService.
+      messageId?: string;
+      userMessageId?: string;
+    }
   | { type: 'error'; code?: string; message: string };
 
 @Injectable()
@@ -35,6 +42,8 @@ export class RagService {
     sourceIds: string[];
     conversationId: string;
     history: { role: 'user' | 'assistant'; content: string }[];
+    // Langue imposée pour la réponse (ex. « fr » et « French »). Absente : langue de la question.
+    language?: { code: string; name: string };
     signal: AbortSignal;
   }): AsyncGenerator<RagChatEvent> {
     const headers: Record<string, string> = {
@@ -54,6 +63,12 @@ export class RagService {
           source_ids: params.sourceIds,
           conversation_id: params.conversationId,
           history: params.history,
+          ...(params.language
+            ? {
+                language: params.language.code,
+                language_name: params.language.name,
+              }
+            : {}),
         }),
         signal: AbortSignal.any([params.signal, AbortSignal.timeout(120_000)]),
       });

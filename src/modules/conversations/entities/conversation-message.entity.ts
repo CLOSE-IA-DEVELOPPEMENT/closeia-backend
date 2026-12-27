@@ -17,6 +17,7 @@ export type ChatReference = {
   marker: number;
   documentId: string;
   spaceId: string;
+  spaceName?: string | null;
   documentName: string;
   version: string;
   kind: 'pdf' | 'image';
