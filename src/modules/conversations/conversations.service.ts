@@ -6,8 +6,10 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import { Brackets, DataSource, IsNull, Not, Repository } from 'typeorm';
 import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
+import { RoleCode } from '../roles/roles.constants';
+import { User } from '../users/entities/user.entity';
 import { RagService, type RagChatEvent } from '../../rag/rag.service';
 import { SpacesService } from '../spaces/spaces.service';
 import { DocumentSource } from '../spaces/entities/document-source.entity';
@@ -26,6 +28,14 @@ const INSUFFICIENT_ANSWER =
 const MAX_PAGE_SIZE = 100;
 
 type PageOptions = { limit?: number; cursor?: string };
+type ReportsOptions = {
+  page?: number;
+  limit?: number;
+  search?: string;
+  from?: string;
+  to?: string;
+  schoolId?: string;
+};
 type SseEvent = RagChatEvent;
 type Cursor = { date: string; id: string };
 
@@ -275,6 +285,195 @@ export class ConversationsService {
     }
   }
 
+  async dismissReport(
+    messageId: string,
+    actor: AuthenticatedUser,
+  ): Promise<void> {
+    const query = this.messages
+      .createQueryBuilder('message')
+      .innerJoin('message.conversation', 'conversation')
+      .innerJoin(User, 'user', 'user.id = conversation.userId')
+      .where('message.id = :messageId', { messageId })
+      .andWhere('message.role = :assistantRole', {
+        assistantRole: 'assistant',
+      })
+      .andWhere('message.reportedAt IS NOT NULL');
+
+    if (!actor.roles.includes(RoleCode.PlatformAdmin)) {
+      if (actor.schoolId) {
+        query.andWhere('user.schoolId = :actorSchoolId', {
+          actorSchoolId: actor.schoolId,
+        });
+      } else {
+        query.andWhere('1 = 0');
+      }
+    }
+
+    const report = await query.select('message.id').getOne();
+    if (!report) throw new NotFoundException('Signalement introuvable.');
+
+    const result = await this.messages.update(
+      { id: report.id, role: 'assistant', reportedAt: Not(IsNull()) },
+      { reportedAt: null },
+    );
+    if (!result.affected)
+      throw new NotFoundException('Signalement introuvable.');
+  }
+
+  async listReportedMessages(
+    actor: AuthenticatedUser,
+    options: ReportsOptions = {},
+  ) {
+    const page = options.page ?? 1;
+    const limit = options.limit ?? 20;
+    if (!Number.isInteger(page) || page < 1) {
+      throw new BadRequestException('La page doit être supérieure à zéro.');
+    }
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PAGE_SIZE) {
+      throw new BadRequestException(
+        `La limite doit être comprise entre 1 et ${MAX_PAGE_SIZE}.`,
+      );
+    }
+
+    const from = options.from ? new Date(options.from) : undefined;
+    const to = options.to ? new Date(options.to) : undefined;
+    if (
+      (from && !Number.isFinite(from.getTime())) ||
+      (to && !Number.isFinite(to.getTime())) ||
+      (from && to && from >= to)
+    ) {
+      throw new BadRequestException('La période de dates est invalide.');
+    }
+
+    const query = this.messages
+      .createQueryBuilder('message')
+      .innerJoin('message.conversation', 'conversation')
+      .innerJoin(User, 'user', 'user.id = conversation.userId')
+      .leftJoin('user.school', 'school')
+      .where('message.role = :assistantRole', { assistantRole: 'assistant' })
+      .andWhere('message.reportedAt IS NOT NULL');
+
+    if (actor.roles.includes(RoleCode.PlatformAdmin)) {
+      if (options.schoolId) {
+        query.andWhere('user.schoolId = :schoolId', {
+          schoolId: options.schoolId,
+        });
+      }
+    } else if (actor.schoolId) {
+      query.andWhere('user.schoolId = :actorSchoolId', {
+        actorSchoolId: actor.schoolId,
+      });
+    } else {
+      query.andWhere('1 = 0');
+    }
+
+    if (from) query.andWhere('message.reportedAt >= :from', { from });
+    if (to) query.andWhere('message.reportedAt < :to', { to });
+    const search = options.search?.trim();
+    if (search) {
+      const escapedSearch = search.replace(/[\\%_]/g, '\\$&');
+      const searchPattern = `%${escapedSearch}%`;
+      query.andWhere(
+        new Brackets((filters) => {
+          filters
+            .where('user.email ILIKE :search', { search: searchPattern })
+            .orWhere('user.firstName ILIKE :search')
+            .orWhere('user.lastName ILIKE :search')
+            .orWhere('conversation.title ILIKE :search')
+            .orWhere('message.content ILIKE :search')
+            .orWhere(
+              `EXISTS (
+                SELECT 1 FROM "conversation_messages" question
+                WHERE question."conversationId" = conversation.id
+                  AND question.role = 'user'
+                  AND question.content ILIKE :search
+              )`,
+            );
+        }),
+      );
+    }
+
+    const total = await query.clone().getCount();
+    const reports = await query
+      .select('message.id', 'id')
+      .addSelect('message.content', 'answer')
+      .addSelect('message.reportedAt', 'reportedAt')
+      .addSelect('message.createdAt', 'answeredAt')
+      .addSelect('message.modelProvider', 'modelProvider')
+      .addSelect('message.modelName', 'modelName')
+      .addSelect('conversation.id', 'conversationId')
+      .addSelect('conversation.title', 'conversationTitle')
+      .addSelect('user.id', 'userId')
+      .addSelect('user.email', 'userEmail')
+      .addSelect('user.firstName', 'userFirstName')
+      .addSelect('user.lastName', 'userLastName')
+      .addSelect('school.name', 'schoolName')
+      .addSelect(
+        (subQuery) =>
+          subQuery
+            .select('question.content')
+            .from(ConversationMessage, 'question')
+            .where('question.conversationId = conversation.id')
+            .andWhere('question.role = :questionRole', {
+              questionRole: 'user',
+            })
+            .andWhere('question.createdAt < message.createdAt')
+            .orderBy('question.createdAt', 'DESC')
+            .addOrderBy('question.id', 'DESC')
+            .limit(1),
+        'question',
+      )
+      .orderBy('message.reportedAt', 'DESC')
+      .addOrderBy('message.id', 'DESC')
+      .skip((page - 1) * limit)
+      .take(limit)
+      .getRawMany<{
+        id: string;
+        answer: string;
+        reportedAt: Date;
+        answeredAt: Date;
+        modelProvider: string | null;
+        modelName: string | null;
+        conversationId: string;
+        conversationTitle: string;
+        userId: string;
+        userEmail: string;
+        userFirstName: string;
+        userLastName: string;
+        schoolName: string | null;
+        question: string | null;
+      }>();
+
+    return {
+      items: reports.map((report) => ({
+        id: report.id,
+        question: report.question ?? 'Question précédente introuvable.',
+        answer: report.answer,
+        reportedAt: report.reportedAt,
+        answeredAt: report.answeredAt,
+        modelProvider: report.modelProvider,
+        modelName: report.modelName,
+        conversation: {
+          id: report.conversationId,
+          title: report.conversationTitle,
+        },
+        user: {
+          id: report.userId,
+          email: report.userEmail,
+          firstName: report.userFirstName,
+          lastName: report.userLastName,
+          schoolName: report.schoolName,
+        },
+      })),
+      meta: {
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
+    };
+  }
+
   async prepareMessageStream(
     conversationId: string,
     question: string,
@@ -350,11 +549,18 @@ export class ConversationsService {
         INSUFFICIENT_ANSWER,
         references,
         status,
+        { provider: 'system', model: 'no_readable_sources' },
       );
-      yield { type: 'done' };
+      yield {
+        type: 'done',
+        provider: 'system',
+        model: 'no_readable_sources',
+      };
       return;
     }
 
+    let modelProvider: string | null = null;
+    let modelName: string | null = null;
     try {
       for await (const event of this.rag.streamChat({
         question: params.question,
@@ -416,6 +622,12 @@ export class ConversationsService {
         }
         if (event.type === 'done') {
           if (params.signal.aborted) return;
+          modelProvider = event.provider ?? modelProvider;
+          modelName = event.model ?? modelName;
+          if (status === 'insufficient' && !modelProvider) {
+            modelProvider = 'system';
+            modelName = 'insufficient_evidence';
+          }
           const content =
             status === 'insufficient' ? INSUFFICIENT_ANSWER : answer;
           if (!content.trim()) {
@@ -426,9 +638,16 @@ export class ConversationsService {
             };
             return;
           }
-          await this.persistExchange(params, content, references, status);
+          await this.persistExchange(params, content, references, status, {
+            provider: modelProvider,
+            model: modelName,
+          });
           completed = true;
-          yield { type: 'done' };
+          yield {
+            type: 'done',
+            ...(modelProvider ? { provider: modelProvider } : {}),
+            ...(modelName ? { model: modelName } : {}),
+          };
           return;
         }
         yield event;
@@ -468,6 +687,7 @@ export class ConversationsService {
     answer: string,
     references: ChatReference[],
     status: ConversationMessageStatus,
+    model: { provider: string | null; model: string | null },
   ): Promise<void> {
     const createdAt = new Date();
     await this.dataSource.transaction(async (manager) => {
@@ -487,6 +707,8 @@ export class ConversationsService {
           role: 'assistant',
           status,
           content: answer,
+          modelProvider: model.provider,
+          modelName: model.model,
           references,
           saved: false,
           reportedAt: null,

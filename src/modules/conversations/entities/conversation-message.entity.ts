@@ -49,6 +49,12 @@ export class ConversationMessage {
   @Column({ type: 'text' })
   content!: string;
 
+  @Column({ type: 'varchar', length: 32, nullable: true })
+  modelProvider!: string | null;
+
+  @Column({ type: 'varchar', length: 120, nullable: true })
+  modelName!: string | null;
+
   @Column({ type: 'jsonb', default: () => "'[]'::jsonb" })
   references!: ChatReference[];
 
