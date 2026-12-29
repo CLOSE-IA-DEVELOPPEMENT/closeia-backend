@@ -78,6 +78,15 @@ it does not display placeholder document, conversation, or activity metrics.
 - Requests rejected before reaching a controller (missing permission, rate limit) are not logged.
 - Run `npm run migration:run` to create the `audit_logs` table before deploying.
 
+## AR assistance
+
+- An equipment is a real object (machine, panel…) attached to a document space, with linked
+  documents and ordered steps (`title`, `instruction`, optional `warning` and proof page).
+- `GET|POST /api/spaces/:spaceId/equipments`, `GET|PATCH|DELETE /api/equipments/:id`. Writing
+  requires `spaces.write`. Users only see the documents and proofs they are allowed to read.
+- `GET /api/equipments/:id/qr` returns the SVG QR code to print. It contains
+  `closeia:equipment:<id>`; access is still checked when the mobile app opens it.
+
 ## Account settings
 
 - `GET /api/auth/me` returns the authenticated user's profile, assigned roles,

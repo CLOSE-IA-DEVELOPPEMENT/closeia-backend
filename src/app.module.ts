@@ -20,6 +20,7 @@ import { GroupsModule } from './modules/groups/groups.module';
 import { SpacesModule } from './modules/spaces/spaces.module';
 import { ConversationsModule } from './modules/conversations/conversations.module';
 import { ReferencesModule } from './modules/references/references.module';
+import { EquipmentsModule } from './modules/equipments/equipments.module';
 import { AuditModule } from './modules/audit/audit.module';
 
 @Module({
@@ -43,6 +44,7 @@ import { AuditModule } from './modules/audit/audit.module';
     SpacesModule,
     ConversationsModule,
     ReferencesModule,
+    EquipmentsModule,
     AuditModule,
     AuthModule,
     HealthModule,
