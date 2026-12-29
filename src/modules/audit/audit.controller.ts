@@ -1,34 +1,24 @@
-import { Controller, Get, Post, Body, Patch, Param, Delete } from '@nestjs/common';
+import { Controller, Get, Query } from '@nestjs/common';
+import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import {
+  CurrentUser,
+  type AuthenticatedUser,
+} from '../../common/decorators/current-user.decorator';
+import { Permissions } from '../../common/decorators/permissions.decorator';
+import { Permission } from '../roles/roles.constants';
 import { AuditService } from './audit.service';
-import { CreateAuditDto } from './dto/create-audit.dto';
-import { UpdateAuditDto } from './dto/update-audit.dto';
+import { QueryAuditDto } from './dto/query-audit.dto';
 
+/** Lecture seule : aucune route ne permet de créer, modifier ou effacer une trace. */
+@ApiTags('audit')
+@ApiBearerAuth()
 @Controller('audit')
+@Permissions(Permission.AuditRead)
 export class AuditController {
-  constructor(private readonly auditService: AuditService) {}
-
-  @Post()
-  create(@Body() createAuditDto: CreateAuditDto) {
-    return this.auditService.create(createAuditDto);
-  }
+  constructor(private readonly audit: AuditService) {}
 
   @Get()
-  findAll() {
-    return this.auditService.findAll();
-  }
-
-  @Get(':id')
-  findOne(@Param('id') id: string) {
-    return this.auditService.findOne(+id);
-  }
-
-  @Patch(':id')
-  update(@Param('id') id: string, @Body() updateAuditDto: UpdateAuditDto) {
-    return this.auditService.update(+id, updateAuditDto);
-  }
-
-  @Delete(':id')
-  remove(@Param('id') id: string) {
-    return this.auditService.remove(+id);
+  findAll(@CurrentUser() actor: AuthenticatedUser, @Query() query: QueryAuditDto) {
+    return this.audit.findAll(actor, query);
   }
 }

@@ -1,20 +1,21 @@
-import { Test, TestingModule } from '@nestjs/testing';
+import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
+import { PERMISSIONS_KEY } from '../../common/decorators/permissions.decorator';
 import { AuditController } from './audit.controller';
-import { AuditService } from './audit.service';
+import type { AuditService } from './audit.service';
 
 describe('AuditController', () => {
-  let controller: AuditController;
-
-  beforeEach(async () => {
-    const module: TestingModule = await Test.createTestingModule({
-      controllers: [AuditController],
-      providers: [AuditService],
-    }).compile();
-
-    controller = module.get<AuditController>(AuditController);
+  it('requires the audit.read permission', () => {
+    expect(Reflect.getMetadata(PERMISSIONS_KEY, AuditController)).toEqual(['audit.read']);
   });
 
-  it('should be defined', () => {
-    expect(controller).toBeDefined();
+  it('passes the authenticated scope and filters to the service', () => {
+    const findAll = jest.fn();
+    const controller = new AuditController({ findAll } as unknown as AuditService);
+    const actor = { id: 'actor' } as AuthenticatedUser;
+    const query = { page: 2, limit: 20 };
+
+    controller.findAll(actor, query);
+
+    expect(findAll).toHaveBeenCalledWith(actor, query);
   });
 });
