@@ -89,6 +89,12 @@ it does not display placeholder document, conversation, or activity metrics.
 - `POST /api/equipments/:id/assist` (`chat.use`) takes a `stepId`, a `question`, or both, and
   returns `{ status, answer, references }`. The RAG only searches the linked documents the user
   can read; references have the same shape as in the chat.
+- Interventions record a user's visit: `POST /api/equipments/:id/interventions` starts one or
+  resumes the open one, then `POST /api/interventions/:id/steps/:stepId/confirm`, `/photos`
+  (JPEG or PNG, 10 MB, 10 photos) and `/complete` (optional `note`). A completed one is final.
+- `GET /api/interventions` lists the user's own history. With `equipmentId`, users who have
+  `spaces.write` see everyone's interventions on that equipment.
+- Run `npm run migration:run` before deploying (`equipments`, `equipment_interventions`).
 
 ## Account settings
 
