@@ -10,4 +10,4 @@ export interface RequestMeta {
 export const ReqMeta = createParamDecorator((_data: unknown, ctx: ExecutionContext): RequestMeta => {
   const req = ctx.switchToHttp().getRequest<Request>();
   return { userAgent: req.headers['user-agent'], ip: req.ip };
-});
+});

@@ -20,4 +20,4 @@ export class HealthController {
       throw new ServiceUnavailableException('Base de données indisponible.');
     }
   }
-}
+}

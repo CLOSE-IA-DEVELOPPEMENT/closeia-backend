@@ -33,4 +33,4 @@ export class RoleAssignment {
   school!: Relation<School> | null;
 
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
-}
+}

@@ -7,4 +7,4 @@ export class GoogleLoginDto {
   /** « web » (portail d'administration) par défaut ; le mobile envoie « mobile ». */
   @IsOptional() @IsIn(['web', 'mobile'])
   client?: 'web' | 'mobile';
-}
+}

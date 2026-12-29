@@ -34,4 +34,4 @@ describe('parseSchoolEmail', () => {
     expect(normalizeEmail(undefined)).toBe('');
     expect(normalizeEmail(42)).toBe('');
   });
-});
+});
