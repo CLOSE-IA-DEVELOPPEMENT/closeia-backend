@@ -66,6 +66,18 @@ it does not display placeholder document, conversation, or activity metrics.
   conversation, report timestamps, and the provider/model recorded when the answer was generated.
 - Apply pending database changes with `npm run migration:run` after checking `DATABASE_URL`.
 
+## Audit log
+
+- `GET /api/audit` lists audited actions, newest first, and requires `audit.read`. School
+  administrators only see their establishment; platform administrators see everything and can
+  filter by `schoolId`. No route can create, edit, or delete an entry.
+- Supports `page`, `limit` (maximum 100), `search`, `action`, `outcome` (`SUCCESS` or
+  `FAILURE`), and ISO-8601 `from`/`to` date filters.
+- Audited routes are listed in `src/modules/audit/audit.catalog.ts`; add new sensitive routes
+  there. Only the names of submitted fields are stored, never their values.
+- Requests rejected before reaching a controller (missing permission, rate limit) are not logged.
+- Run `npm run migration:run` to create the `audit_logs` table before deploying.
+
 ## Account settings
 
 - `GET /api/auth/me` returns the authenticated user's profile, assigned roles,
