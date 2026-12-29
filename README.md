@@ -86,6 +86,9 @@ it does not display placeholder document, conversation, or activity metrics.
   requires `spaces.write`. Users only see the documents and proofs they are allowed to read.
 - `GET /api/equipments/:id/qr` returns the SVG QR code to print. It contains
   `closeia:equipment:<id>`; access is still checked when the mobile app opens it.
+- `POST /api/equipments/:id/assist` (`chat.use`) takes a `stepId`, a `question`, or both, and
+  returns `{ status, answer, references }`. The RAG only searches the linked documents the user
+  can read; references have the same shape as in the chat.
 
 ## Account settings
 
