@@ -1,6 +1,7 @@
 import { Transform } from 'class-transformer';
 import {
   IsEmail,
+  IsEnum,
   IsNotEmpty,
   IsOptional,
   IsString,
@@ -9,6 +10,7 @@ import {
   MinLength,
   ValidateIf,
 } from 'class-validator';
+import { LanguageSection } from '../entities/user.entity';
 
 export class CreateUserDto {
   @Transform(({ value }) =>
@@ -47,4 +49,15 @@ export class CreateUserDto {
   })
   @MaxLength(128)
   password?: string;
+
+  /** Obligatoire pour un élève, refusée pour les autres rôles. */
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @MaxLength(50)
+  className?: string;
+
+  @IsOptional()
+  @IsEnum(LanguageSection)
+  languageSection?: LanguageSection;
 }
