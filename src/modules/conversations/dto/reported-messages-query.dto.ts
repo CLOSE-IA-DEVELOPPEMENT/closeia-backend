@@ -1,6 +1,7 @@
 import { Type } from 'class-transformer';
 import {
   IsDateString,
+  IsIn,
   IsInt,
   IsOptional,
   IsString,
@@ -28,6 +29,11 @@ export class ReportedMessagesQueryDto {
   @IsString()
   @MaxLength(200)
   search?: string;
+
+  /** « pending » : à traiter ; « handled » : traités. Absent : tous. */
+  @IsOptional()
+  @IsIn(['pending', 'handled'])
+  status?: 'pending' | 'handled';
 
   @IsOptional()
   @IsDateString()

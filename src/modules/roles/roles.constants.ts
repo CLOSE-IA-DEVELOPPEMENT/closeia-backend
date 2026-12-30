@@ -115,8 +115,8 @@ export const DEFAULT_ROLES: DefaultRoleDefinition[] = [
   },
   {
     code: RoleCode.Student,
-    name: 'Élève',
-    description: 'Élève ou étudiant d’un établissement.',
+    name: 'Étudiant',
+    description: 'Étudiant d’un établissement.',
     permissions: [
       Permission.DocumentsRead,
       Permission.SpacesRead,

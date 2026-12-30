@@ -76,6 +76,19 @@ export class ConversationMessage {
   @Column({ type: 'varchar', length: 300, nullable: true })
   reportComment!: string | null;
 
+  // Traitement par l'administration : cause retenue, réponse à l'étudiant, qui et quand.
+  @Column({ type: 'varchar', length: 20, nullable: true })
+  reportCause!: string | null;
+
+  @Column({ type: 'varchar', length: 1000, nullable: true })
+  reportReply!: string | null;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  reportHandledAt!: Date | null;
+
+  @Column({ type: 'uuid', nullable: true })
+  reportHandledBy!: string | null;
+
   // Identifiant d'une question envoyée par le téléphone (évite un doublon si elle est renvoyée).
   @Column({ type: 'varchar', length: 64, nullable: true })
   clientMessageId!: string | null;

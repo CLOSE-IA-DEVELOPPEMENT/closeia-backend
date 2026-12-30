@@ -44,6 +44,8 @@ export class RagService {
     history: { role: 'user' | 'assistant'; content: string }[];
     // Langue imposée pour la réponse (ex. « fr » et « French »). Absente : langue de la question.
     language?: { code: string; name: string };
+    // Modèle choisi par l'administrateur. Absent : modèle par défaut du RAG.
+    model?: string;
     signal: AbortSignal;
   }): AsyncGenerator<RagChatEvent> {
     const headers: Record<string, string> = {
@@ -63,6 +65,7 @@ export class RagService {
           source_ids: params.sourceIds,
           conversation_id: params.conversationId,
           history: params.history,
+          ...(params.model ? { model: params.model } : {}),
           ...(params.language
             ? {
                 language: params.language.code,

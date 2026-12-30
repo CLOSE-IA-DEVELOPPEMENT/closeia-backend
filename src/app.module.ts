@@ -19,6 +19,7 @@ import { EurekaRegistrationService } from './eureka/eureka-registration.service'
 import { GroupsModule } from './modules/groups/groups.module';
 import { SpacesModule } from './modules/spaces/spaces.module';
 import { ConversationsModule } from './modules/conversations/conversations.module';
+import { AiModelsModule } from './modules/ai-models/ai-models.module';
 import { ReferencesModule } from './modules/references/references.module';
 import { AuditModule } from './modules/audit/audit.module';
 import { SearchModule } from './modules/search/search.module';
@@ -48,6 +49,7 @@ import { SearchModule } from './modules/search/search.module';
     SpacesModule,
     ConversationsModule,
     ReferencesModule,
+    AiModelsModule,
     SearchModule,
     AuditModule,
     AuthModule,

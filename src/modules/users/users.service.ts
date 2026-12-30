@@ -38,6 +38,7 @@ export interface AdminUserView {
   lastName: string;
   avatarUrl: string | null;
   status: UserStatus;
+  matricule: string | null;
   className: string | null;
   languageSection: LanguageSection | null;
   school: { id: string; name: string } | null;
@@ -205,7 +206,7 @@ export class UsersService {
       qb.andWhere('user.status = :status', { status: query.status });
     if (query.search) {
       qb.andWhere(
-        '(user.email ILIKE :search OR user.firstName ILIKE :search OR user.lastName ILIKE :search OR user.className ILIKE :search)',
+        '(user.email ILIKE :search OR user.firstName ILIKE :search OR user.lastName ILIKE :search OR user.className ILIKE :search OR user.matricule ILIKE :search)',
         { search: `%${query.search}%` },
       );
     }
@@ -400,6 +401,7 @@ export class UsersService {
             email,
             firstName: dto.firstName,
             lastName: dto.lastName,
+            matricule: dto.matricule || null,
             className: dto.className || null,
             languageSection: dto.languageSection ?? null,
             schoolId,
@@ -448,11 +450,23 @@ export class UsersService {
         (error as { code?: string }).code ??
         (error as { driverError?: { code?: string } }).driverError?.code;
       if (error instanceof QueryFailedError && code === '23505') {
+        this.rethrowDuplicateMatricule(error);
         throw new ConflictException(
           'Un compte existe déjà avec cette adresse e-mail.',
         );
       }
       throw error;
+    }
+  }
+
+  private rethrowDuplicateMatricule(error: unknown): void {
+    const constraint =
+      (error as { constraint?: string }).constraint ??
+      (error as { driverError?: { constraint?: string } }).driverError?.constraint;
+    if (constraint === 'uq_users_school_matricule') {
+      throw new ConflictException(
+        'Ce matricule est déjà utilisé dans cet établissement.',
+      );
     }
   }
 
@@ -515,6 +529,7 @@ export class UsersService {
       lastName: row.lastName,
       roleCode: row.roleCode,
       password: row.password,
+      matricule: row.matricule,
       className: row.className,
       languageSection: row.languageSection,
       schoolId,
@@ -550,18 +565,27 @@ export class UsersService {
     this.assertInScope(user, actor);
     if (dto.firstName !== undefined) user.firstName = dto.firstName;
     if (dto.lastName !== undefined) user.lastName = dto.lastName;
-    if (dto.className != null || dto.languageSection != null) {
+    if (dto.matricule != null || dto.className != null || dto.languageSection != null) {
+      const matricule = dto.matricule ?? user.matricule ?? undefined;
       const className = dto.className ?? user.className ?? undefined;
       const languageSection = dto.languageSection ?? user.languageSection ?? undefined;
       const { roles } = await this.findAdminUser(id, actor);
       this.assertStudentInfo(
         roles.some((role) => role.code === RoleCode.Student),
-        { className, languageSection },
+        { matricule, className, languageSection },
+        // Les comptes créés avant l'ajout du matricule restent modifiables.
+        user.matricule !== null,
       );
+      user.matricule = matricule ?? null;
       user.className = className ?? null;
       user.languageSection = languageSection ?? null;
     }
-    await this.users.save(user);
+    try {
+      await this.users.save(user);
+    } catch (error) {
+      this.rethrowDuplicateMatricule(error);
+      throw error;
+    }
     return this.findAdminUser(id, actor);
   }
 
@@ -611,21 +635,30 @@ export class UsersService {
     }
   }
 
-  /** Un élève a toujours une classe et une section ; les autres rôles n'en ont jamais. L'import passe aussi par ici. */
+  /** Un étudiant a toujours un matricule, une classe et une section ; les autres rôles n'en ont jamais. L'import passe aussi par ici. */
   private assertStudentInfo(
     isStudent: boolean,
-    info: Pick<CreateUserDto, 'className' | 'languageSection'>,
+    info: Pick<CreateUserDto, 'matricule' | 'className' | 'languageSection'>,
+    matriculeRequired = true,
   ): void {
     if (!isStudent) {
-      if (info.className || info.languageSection) {
+      if (info.matricule || info.className || info.languageSection) {
         throw new BadRequestException(
-          'La classe et la section ne concernent que les élèves.',
+          'Le matricule, la classe et la section ne concernent que les étudiants.',
         );
       }
       return;
     }
+    if (!info.matricule && matriculeRequired) {
+      throw new BadRequestException('Le matricule est obligatoire pour un étudiant.');
+    }
+    if (info.matricule && !/^[A-Z0-9][A-Z0-9/._-]{0,29}$/.test(info.matricule)) {
+      throw new BadRequestException(
+        'Le matricule ne doit contenir que des lettres, des chiffres et / . _ - (30 caractères au plus).',
+      );
+    }
     if (!info.className) {
-      throw new BadRequestException('La classe est obligatoire pour un élève.');
+      throw new BadRequestException('La classe est obligatoire pour un étudiant.');
     }
     if (info.className.length > 50) {
       throw new BadRequestException(
@@ -637,7 +670,7 @@ export class UsersService {
       !Object.values(LanguageSection).includes(info.languageSection)
     ) {
       throw new BadRequestException(
-        'La section d’un élève doit être francophone ou anglophone.',
+        'La section d’un étudiant doit être francophone ou anglophone.',
       );
     }
   }
@@ -724,6 +757,7 @@ export class UsersService {
       lastName: user.lastName,
       avatarUrl: user.avatarUrl,
       status: user.status,
+      matricule: user.matricule ?? null,
       className: user.className ?? null,
       languageSection: user.languageSection ?? null,
       school: user.school

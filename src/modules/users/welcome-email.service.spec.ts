@@ -38,7 +38,7 @@ describe('WelcomeEmailService', () => {
       firstName: 'Aïcha',
       lastName: 'Diallo',
       roleCode: 'STUDENT',
-      roleName: 'Élève',
+      roleName: 'Étudiant',
       schoolName: 'Lycée des Horizons',
     });
 

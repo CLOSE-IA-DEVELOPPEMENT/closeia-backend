@@ -3,6 +3,7 @@ import type { DataSource, EntityManager, Repository } from 'typeorm';
 import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { DocumentSource } from '../spaces/entities/document-source.entity';
 import { SpacesService } from '../spaces/spaces.service';
+import { AiModelsService } from '../ai-models/ai-models.service';
 import { RagService, type RagChatEvent } from '../../rag/rag.service';
 import { ConversationsService } from './conversations.service';
 import { ConversationMessage } from './entities/conversation-message.entity';
@@ -45,6 +46,7 @@ describe('ConversationsService streaming', () => {
       conversationExists?: boolean;
       sources?: DocumentSource[];
       events?: RagChatEvent[];
+      model?: string;
       existingQuestion?: Record<string, unknown> | null;
       existingAnswer?: Record<string, unknown> | null;
     } = {},
@@ -126,6 +128,7 @@ describe('ConversationsService streaming', () => {
       dataSource as unknown as DataSource,
       spaces as unknown as SpacesService,
       rag as unknown as RagService,
+      { modelForChat: jest.fn().mockResolvedValue(options.model) } as unknown as AiModelsService,
     );
     return { service, dataSource, messageWriter, messageRepository, spaces, rag };
   }
