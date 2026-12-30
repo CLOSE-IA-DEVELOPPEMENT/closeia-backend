@@ -8,7 +8,6 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
-  Brackets,
   DataSource,
   In,
   IsNull,
@@ -18,7 +17,9 @@ import {
 import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { DocumentGroup } from '../groups/entities/document-group.entity';
 import { DocumentScope, RoleCode } from '../roles/roles.constants';
+import { Role } from '../roles/entities/role.entity';
 import { School } from '../schools/entities/school.entity';
+import { User } from '../users/entities/user.entity';
 import { StorageService } from '../../storage/storage.service';
 import { CreateSpaceDto } from './dto/create-space.dto';
 import { SourceMetadataDto } from './dto/source-metadata.dto';
@@ -38,6 +39,20 @@ const ACCEPTED_TYPES = new Set([
   'image/heic',
   'image/heif',
 ]);
+
+interface Reader {
+  id: string;
+  /** Peut gérer les espaces : voit tout ce que son établissement contient. */
+  manager: boolean;
+  scopes: Set<string>;
+  roles: Set<string>;
+  className: string | null;
+  groupIds: Set<string>;
+}
+
+/** « 3e A » et « 3E  a » désignent la même classe. */
+const normalized = (name: string): string =>
+  name.trim().replace(/\s+/g, ' ').toLocaleLowerCase('fr');
 
 @Injectable()
 export class SpacesService {
@@ -77,6 +92,7 @@ export class SpacesService {
     const query = this.spaces
       .createQueryBuilder('space')
       .innerJoinAndSelect('space.school', 'school')
+      .leftJoinAndSelect('space.groups', 'group', 'group.isActive = true')
       .where('space.deletedAt IS NULL')
       .orderBy('space.updatedAt', 'DESC');
     if (!actor.roles.includes(RoleCode.PlatformAdmin)) {
@@ -88,75 +104,13 @@ export class SpacesService {
         schoolId: actor.schoolId,
       });
     }
-    if (!this.canManageSpaces(actor)) {
-      if (!actor.schoolId)
-        throw new ForbiddenException(
-          'Aucun établissement associé à votre compte.',
-        );
-      const groupIds = await this.memberGroupIds(actor);
-      const scopes = new Set(actor.documentScopes ?? []);
-      const hasSchoolScope = scopes.has(DocumentScope.School);
-      const hasAssignedScope = scopes.has(DocumentScope.AssignedSpaces);
-      const hasOwnDocumentsScope = scopes.has(DocumentScope.OwnDocuments);
-      const hasVisibilityRule =
-        hasSchoolScope ||
-        hasOwnDocumentsScope ||
-        (hasAssignedScope && groupIds.length > 0);
-      if (!hasVisibilityRule) {
-        query.andWhere('1 = 0');
-      } else {
-        query.andWhere(
-          new Brackets((visibility) => {
-            let hasPreviousRule = false;
-            const addVisibilityRule = (
-              expression: string,
-              parameters: Record<string, string | string[]>,
-            ) => {
-              if (hasPreviousRule) visibility.orWhere(expression, parameters);
-              else visibility.where(expression, parameters);
-              hasPreviousRule = true;
-            };
-            if (hasSchoolScope) {
-              addVisibilityRule('space.privacy = :schoolPrivacy', {
-                schoolPrivacy: SpacePrivacy.SCHOOL,
-              });
-            }
-            if (hasOwnDocumentsScope) {
-              addVisibilityRule(
-                '(space.privacy = :privatePrivacy AND space.createdBy = :actorId)',
-                {
-                  privatePrivacy: SpacePrivacy.PRIVATE,
-                  actorId: actor.id,
-                },
-              );
-            }
-            if (hasAssignedScope && groupIds.length) {
-              addVisibilityRule(
-                `EXISTS (
-              SELECT 1
-              FROM "document_sources" source
-              INNER JOIN "document_source_groups" source_group
-                ON source_group."sourceId" = source.id
-              WHERE source."spaceId" = space.id
-                AND source."isCurrent" = true
-                AND source."deletedAt" IS NULL
-                AND source_group."groupId" IN (:...groupIds)
-                AND space."privacy" = :groupPrivacy
-            )`,
-                { groupPrivacy: SpacePrivacy.GROUPS, groupIds },
-              );
-            }
-          }),
-        );
-      }
-    }
     return this.withDocumentCounts(await query.getMany(), actor);
   }
 
   /**
-   * Ajoute à chaque espace le nombre de documents que CET utilisateur peut lire
-   * (documentCount), ceux encore en cours de traitement (processingCount) et les groupes
-   * qui lui donnent accès à ces documents (tous les groupes pour un gestionnaire).
+   * Ne garde que les espaces lisibles par CET utilisateur et leur ajoute : le nombre de documents
+   * qu'il peut lire (documentCount), ceux en cours de traitement (processingCount) et les groupes
+   * qui lui donnent accès (tous les groupes pour un gestionnaire). « groupIds » : groupes de l'espace.
    */
   private async withDocumentCounts(
     spaces: DocumentSpace[],
@@ -171,33 +125,62 @@ export class SpacesService {
       },
       relations: { groups: true },
     });
-    const manager = this.canManageSpaces(actor);
-    const groupIds = manager
-      ? new Set<string>()
-      : new Set(await this.memberGroupIds(actor));
-    return spaces.map((space) => {
-      const readable = sources.filter(
-        (source) =>
-          source.spaceId === space.id &&
-          (manager || this.canReadSource(source, space, actor, groupIds)),
+    const reader = await this.reader(actor);
+    return spaces.flatMap((space) => {
+      const own = sources.filter((source) => source.spaceId === space.id);
+      if (!this.canReadSpace(space, own, reader)) return [];
+      const readable = own.filter((source) =>
+        this.canReadSource(source, space, reader),
       );
-      return {
-        ...space,
-        groups: [
-          ...new Map(
-            readable
-              .flatMap((source) => this.visibleGroups(source, manager, groupIds))
-              .map(({ id, name }) => [id, { id, name }] as const),
-          ).values(),
-        ].sort((a, b) => a.name.localeCompare(b.name, 'fr')),
-        documentCount: readable.length,
-        processingCount: readable.filter(
-          (source) =>
-            source.status === SourceStatus.PENDING ||
-            source.status === SourceStatus.PROCESSING,
-        ).length,
-      };
+      const spaceGroups = this.visibleGroups(space.groups, reader);
+      const groups = new Map(
+        [
+          ...spaceGroups,
+          ...readable.flatMap((source) =>
+            this.visibleGroups(source.groups, reader),
+          ),
+        ].map(({ id, name }) => [id, { id, name }] as const),
+      );
+      return [
+        {
+          ...space,
+          groups: [...groups.values()].sort((a, b) =>
+            a.name.localeCompare(b.name, 'fr'),
+          ),
+          groupIds: spaceGroups.map(({ id }) => id),
+          documentCount: readable.length,
+          processingCount: readable.filter(
+            (source) =>
+              source.status === SourceStatus.PENDING ||
+              source.status === SourceStatus.PROCESSING,
+          ).length,
+        },
+      ];
     });
+  }
+
+  async audience(schoolId: string | undefined, actor: AuthenticatedUser) {
+    const scope = this.resolveSchoolId(schoolId, actor);
+    const query = this.dataSource
+      .getRepository(User)
+      .createQueryBuilder('user')
+      .select('DISTINCT user.className', 'className')
+      .where('user.className IS NOT NULL');
+    if (scope) query.andWhere('user.schoolId = :scope', { scope });
+    const [classes, roles] = await Promise.all([
+      query.getRawMany<{ className: string }>(),
+      this.dataSource.getRepository(Role).find({ order: { name: 'ASC' } }),
+    ]);
+    const names = new Map(
+      classes.map(({ className }) => [normalized(className), className.trim()]),
+    );
+    return {
+      classNames: [...names.values()].sort((a, b) => a.localeCompare(b, 'fr')),
+      // Un gestionnaire voit déjà tout : inutile de le proposer.
+      roles: roles
+        .filter((role) => !role.permissions.includes('spaces.write'))
+        .map(({ code, name }) => ({ code, name })),
+    };
   }
 
   async create(dto: CreateSpaceDto, actor: AuthenticatedUser) {
@@ -212,6 +195,11 @@ export class SpacesService {
       language: dto.language?.trim().toLowerCase() || 'fr',
       privacy: dto.privacy ?? SpacePrivacy.PRIVATE,
       createdBy: actor.id,
+      groups: await this.spaceGroups(
+        dto.privacy ?? SpacePrivacy.PRIVATE,
+        dto.groupIds ?? [],
+        schoolId,
+      ),
     });
     try {
       return await this.spaces.save(space);
@@ -232,20 +220,13 @@ export class SpacesService {
         'Un espace ne peut pas être déplacé vers un autre établissement.',
       );
     }
-    if (dto.privacy === SpacePrivacy.GROUPS) {
-      const hasUnassignedSources = await this.sources
-        .createQueryBuilder('source')
-        .leftJoin('source.groups', 'group', 'group.isActive = true')
-        .where('source.spaceId = :spaceId', { spaceId: id })
-        .andWhere('source.isCurrent = true')
-        .andWhere('source.deletedAt IS NULL')
-        .andWhere('group.id IS NULL')
-        .getExists();
-      if (hasUnassignedSources) {
-        throw new BadRequestException(
-          'Attribuez chaque source active à au moins un groupe avant de limiter l’espace aux groupes.',
-        );
-      }
+    const privacy = dto.privacy ?? space.privacy;
+    if (privacy !== space.privacy || dto.groupIds !== undefined) {
+      space.groups = await this.spaceGroups(
+        privacy,
+        dto.groupIds ?? space.groups.map(({ id: groupId }) => groupId),
+        space.schoolId,
+      );
     }
     if (dto.name !== undefined) space.name = dto.name.trim();
     if (dto.description !== undefined)
@@ -288,9 +269,7 @@ export class SpacesService {
       relations: { groups: true },
       order: { updatedAt: 'DESC' },
     });
-    if (this.canManageSpaces(actor)) return sources;
-    const groupIds = new Set(await this.memberGroupIds(actor));
-    return this.readableSources(sources, space, actor, groupIds);
+    return this.readableSources(sources, space, await this.reader(actor));
   }
 
   async readableChatSources(spaceId: string | null, actor: AuthenticatedUser) {
@@ -323,15 +302,7 @@ export class SpacesService {
     });
     if (!source) throw new NotFoundException('Source introuvable.');
     const space = await this.findReadableSpace(source.spaceId, actor);
-    if (
-      !this.canManageSpaces(actor) &&
-      !this.canReadSource(
-        source,
-        space,
-        actor,
-        new Set(await this.memberGroupIds(actor)),
-      )
-    ) {
+    if (!this.canReadSource(source, space, await this.reader(actor))) {
       throw new NotFoundException('Source introuvable.');
     }
     return source;
@@ -352,9 +323,7 @@ export class SpacesService {
       relations: { groups: true },
       order: { version: 'DESC' },
     });
-    if (this.canManageSpaces(actor)) return versions;
-    const groupIds = new Set(await this.memberGroupIds(actor));
-    return this.readableSources(versions, space, actor, groupIds);
+    return this.readableSources(versions, space, await this.reader(actor));
   }
 
   async upload(
@@ -365,15 +334,7 @@ export class SpacesService {
   ) {
     const space = await this.findScoped(spaceId, actor);
     this.validateFile(file);
-    const groupEntities = await this.resolveGroups(
-      dto.groupIds ?? [],
-      space.schoolId,
-    );
-    if (space.privacy === SpacePrivacy.GROUPS && !groupEntities.length) {
-      throw new BadRequestException(
-        'Un espace réservé aux groupes exige au moins un groupe par source.',
-      );
-    }
+    const audience = await this.sourceAudience(dto, space);
     const sourceKey = randomUUID();
     const storageKey = `document-sources/${spaceId}/${sourceKey}/v1`;
     await this.storage.upload(storageKey, file.buffer, file.mimetype);
@@ -393,7 +354,7 @@ export class SpacesService {
         mimeType: file.mimetype,
         sizeBytes: String(file.size),
         uploadedBy: actor.id,
-        groups: groupEntities,
+        ...audience,
       });
       const saved = await this.sources.save(source);
       const indexed = await this.rag.ingest({
@@ -425,15 +386,7 @@ export class SpacesService {
       relations: { groups: true },
     });
     if (!current) throw new NotFoundException('Source introuvable.');
-    const groups =
-      dto.groupIds === undefined
-        ? current.groups
-        : await this.resolveGroups(dto.groupIds, space.schoolId);
-    if (space.privacy === SpacePrivacy.GROUPS && !groups.length) {
-      throw new BadRequestException(
-        'Un espace réservé aux groupes exige au moins un groupe par source.',
-      );
-    }
+    const audience = await this.sourceAudience(dto, space, current);
     const storageKey = `document-sources/${spaceId}/${current.sourceKey}/upload-${randomUUID()}`;
     await this.storage.upload(storageKey, file.buffer, file.mimetype);
     try {
@@ -466,7 +419,7 @@ export class SpacesService {
           mimeType: file.mimetype,
           sizeBytes: String(file.size),
           uploadedBy: actor.id,
-          groups,
+          ...audience,
         });
         locked.isCurrent = false;
         await sourceRepo.save(locked);
@@ -503,14 +456,7 @@ export class SpacesService {
     if (dto.author !== undefined) source.author = dto.author.trim() || null;
     if (dto.documentDate !== undefined) source.documentDate = dto.documentDate;
     if (dto.tags !== undefined) source.tags = this.normalizeTags(dto.tags);
-    if (dto.groupIds !== undefined) {
-      source.groups = await this.resolveGroups(dto.groupIds, space.schoolId);
-      if (space.privacy === SpacePrivacy.GROUPS && !source.groups.length) {
-        throw new BadRequestException(
-          'Un espace réservé aux groupes exige au moins un groupe par source.',
-        );
-      }
-    }
+    Object.assign(source, await this.sourceAudience(dto, space, source));
     return this.sources.save(source);
   }
 
@@ -552,15 +498,7 @@ export class SpacesService {
       relations: { groups: true },
     });
     if (!source) throw new NotFoundException('Version de source introuvable.');
-    if (
-      !this.canManageSpaces(actor) &&
-      !this.canReadSource(
-        source,
-        space,
-        actor,
-        new Set(await this.memberGroupIds(actor)),
-      )
-    ) {
+    if (!this.canReadSource(source, space, await this.reader(actor))) {
       throw new NotFoundException('Version de source introuvable.');
     }
     return {
@@ -574,100 +512,187 @@ export class SpacesService {
     actor: AuthenticatedUser,
   ): Promise<DocumentSpace> {
     const space = await this.findScoped(id, actor);
-    if (this.canManageSpaces(actor)) return space;
-    const scopes = new Set(actor.documentScopes ?? []);
+    const reader = await this.reader(actor);
+    if (reader.manager) return space;
+    const sources = await this.sources.find({
+      where: { spaceId: id, isCurrent: true, deletedAt: IsNull() },
+      relations: { groups: true },
+    });
+    if (!this.canReadSpace(space, sources, reader))
+      throw new NotFoundException('Espace introuvable.');
+    return space;
+  }
+
+  /** Ce qui décide des accès d'un utilisateur : groupes actifs, classe, rôles et périmètre. */
+  private async reader(actor: AuthenticatedUser): Promise<Reader> {
+    const manager = this.canManageSpaces(actor);
+    const user =
+      manager || !actor.schoolId
+        ? null
+        : await this.dataSource.getRepository(User).findOne({
+            where: { id: actor.id },
+            relations: { groups: true },
+          });
+    return {
+      id: actor.id,
+      manager,
+      scopes: new Set(actor.documentScopes ?? []),
+      roles: new Set(actor.roles),
+      className: user?.className ? normalized(user.className) : null,
+      groupIds: new Set(
+        (user?.groups ?? [])
+          .filter((group) => group.isActive && group.schoolId === actor.schoolId)
+          .map((group) => group.id),
+      ),
+    };
+  }
+
+  private canReadSpace(
+    space: DocumentSpace,
+    sources: DocumentSource[],
+    reader: Reader,
+  ): boolean {
+    if (reader.manager || this.isMember(space, reader)) return true;
     if (
+      space.createdBy === reader.id &&
+      reader.scopes.has(DocumentScope.OwnDocuments)
+    )
+      return true;
+    // Document explicitement partagé avec lui (invité, par exemple) dans un espace de l'école.
+    return (
       space.privacy === SpacePrivacy.SCHOOL &&
-      scopes.has(DocumentScope.School)
-    )
-      return space;
-    if (
-      space.privacy === SpacePrivacy.PRIVATE &&
-      space.createdBy === actor.id &&
-      scopes.has(DocumentScope.OwnDocuments)
-    )
-      return space;
-    const groupIds = await this.memberGroupIds(actor);
-    if (
+      sources.some((source) => this.canReadSource(source, space, reader))
+    );
+  }
+
+  /**
+   * - Espace « Groupes » : il faut appartenir à l'un de ses groupes.
+   * - Source avec destinataires (groupes, classes, rôles) : il faut en remplir au moins un.
+   * - Espace privé : seulement ses propres documents.
+   */
+  private canReadSource(
+    source: DocumentSource,
+    space: DocumentSpace,
+    reader: Reader,
+  ): boolean {
+    if (reader.manager) return true;
+    const own = reader.scopes.has(DocumentScope.OwnDocuments);
+    if (own && source.uploadedBy === reader.id) return true;
+    if (space.privacy === SpacePrivacy.PRIVATE) return false;
+
+    const groups = source.groups ?? [];
+    const classNames = source.classNames ?? [];
+    const roleCodes = source.roleCodes ?? [];
+    const member = this.isMember(space, reader);
+    if (!groups.length && !classNames.length && !roleCodes.length) return member;
+
+    const targeted =
+      reader.scopes.has(DocumentScope.AssignedSpaces) &&
+      (groups.some((group) => reader.groupIds.has(group.id)) ||
+        classNames.some((name) => normalized(name) === reader.className) ||
+        roleCodes.some((code) => reader.roles.has(code)));
+    return targeted && (space.privacy === SpacePrivacy.SCHOOL || member);
+  }
+
+  /** Accès à l'ensemble de l'espace, hors destinataires particuliers d'une source. */
+  private isMember(space: DocumentSpace, reader: Reader): boolean {
+    if (space.privacy === SpacePrivacy.SCHOOL)
+      return reader.scopes.has(DocumentScope.School);
+    return (
       space.privacy === SpacePrivacy.GROUPS &&
-      scopes.has(DocumentScope.AssignedSpaces) &&
-      groupIds.length
-    ) {
-      const hasAccessibleSource = await this.sources
-        .createQueryBuilder('source')
-        .innerJoin('source.groups', 'group')
-        .where('source.spaceId = :spaceId', { spaceId: id })
-        .andWhere('source.isCurrent = true')
-        .andWhere('source.deletedAt IS NULL')
-        .andWhere('group.id IN (:...groupIds)', { groupIds })
-        .getExists();
-      if (hasAccessibleSource) return space;
-    }
-    throw new NotFoundException('Espace introuvable.');
+      reader.scopes.has(DocumentScope.AssignedSpaces) &&
+      (space.groups ?? []).some((group) => reader.groupIds.has(group.id))
+    );
   }
 
   /** Sources lisibles, sans le nom des groupes dont l'utilisateur n'est pas membre. */
   private readableSources(
     sources: DocumentSource[],
     space: DocumentSpace,
-    actor: AuthenticatedUser,
-    groupIds: Set<string>,
+    reader: Reader,
   ): DocumentSource[] {
+    if (reader.manager) return sources;
     return sources
-      .filter((source) => this.canReadSource(source, space, actor, groupIds))
+      .filter((source) => this.canReadSource(source, space, reader))
       .map((source) =>
         Object.assign(source, {
-          groups: this.visibleGroups(source, false, groupIds),
+          groups: this.visibleGroups(source.groups, reader),
         }),
       );
   }
 
   private visibleGroups(
-    source: DocumentSource,
-    manager: boolean,
-    groupIds: Set<string>,
+    groups: DocumentGroup[] | undefined,
+    reader: Reader,
   ): DocumentGroup[] {
-    return (source.groups ?? []).filter((group) =>
-      manager ? group.isActive : groupIds.has(group.id),
+    return (groups ?? []).filter((group) =>
+      reader.manager ? group.isActive : reader.groupIds.has(group.id),
     );
   }
 
-  private canReadSource(
-    source: DocumentSource,
-    space: DocumentSpace,
-    actor: AuthenticatedUser,
-    groupIds: Set<string>,
-  ): boolean {
-    const scopes = new Set(actor.documentScopes ?? []);
-    const sourceGroupIds = source.groups?.map((group) => group.id) ?? [];
-    if (sourceGroupIds.length) {
-      return (
-        scopes.has(DocumentScope.AssignedSpaces) &&
-        sourceGroupIds.some((groupId) => groupIds.has(groupId))
+  /** Groupes d'un espace : au moins un si l'accès est réservé aux groupes, aucun sinon. */
+  private async spaceGroups(
+    privacy: SpacePrivacy,
+    groupIds: string[],
+    schoolId: string,
+  ): Promise<DocumentGroup[]> {
+    if (privacy !== SpacePrivacy.GROUPS) return [];
+    if (!groupIds.length) {
+      throw new BadRequestException(
+        'Choisissez au moins un groupe auquel appartient cet espace.',
       );
     }
-    if (
-      scopes.has(DocumentScope.OwnDocuments) &&
-      source.uploadedBy === actor.id
-    )
-      return true;
-    return (
-      space.privacy === SpacePrivacy.SCHOOL && scopes.has(DocumentScope.School)
-    );
+    return this.resolveGroups(groupIds, schoolId);
   }
 
-  private async memberGroupIds(actor: AuthenticatedUser): Promise<string[]> {
-    if (!actor.schoolId) return [];
-    const rows = await this.groups
-      .createQueryBuilder('group')
-      .innerJoin('group.members', 'member', 'member.id = :userId', {
-        userId: actor.id,
-      })
-      .where('group.schoolId = :schoolId', { schoolId: actor.schoolId })
-      .andWhere('group.isActive = true')
-      .select('group.id', 'id')
-      .getRawMany<{ id: string }>();
-    return rows.map(({ id }) => id);
+  /** Destinataires d'une source. Champ absent : valeur actuelle conservée. */
+  private async sourceAudience(
+    dto: SourceMetadataDto,
+    space: DocumentSpace,
+    current?: DocumentSource,
+  ): Promise<Pick<DocumentSource, 'groups' | 'classNames' | 'roleCodes'>> {
+    const groups =
+      dto.groupIds === undefined
+        ? (current?.groups ?? [])
+        : await this.resolveGroups(dto.groupIds, space.schoolId);
+    const classNames =
+      dto.classNames === undefined
+        ? (current?.classNames ?? [])
+        : [
+            ...new Map(
+              dto.classNames
+                .map((name) => name.trim())
+                .filter(Boolean)
+                .map((name) => [normalized(name), name] as const),
+            ).values(),
+          ];
+    const roleCodes =
+      dto.roleCodes === undefined
+        ? (current?.roleCodes ?? [])
+        : [...new Set(dto.roleCodes)];
+    const changed =
+      dto.groupIds?.length || dto.classNames?.length || dto.roleCodes?.length;
+    if (changed && space.privacy === SpacePrivacy.PRIVATE) {
+      throw new BadRequestException(
+        'Un espace privé ne peut pas être partagé. Changez d’abord sa confidentialité.',
+      );
+    }
+    if (dto.groupIds?.length && space.privacy === SpacePrivacy.GROUPS) {
+      const allowed = new Set((space.groups ?? []).map(({ id }) => id));
+      if (groups.some(({ id }) => !allowed.has(id))) {
+        throw new BadRequestException(
+          'Une source ne peut être réservée qu’aux groupes de son espace.',
+        );
+      }
+    }
+    if (dto.roleCodes?.length) {
+      const known = await this.dataSource
+        .getRepository(Role)
+        .countBy({ code: In(roleCodes) });
+      if (known !== roleCodes.length)
+        throw new BadRequestException('Un des rôles choisis est introuvable.');
+    }
+    return { groups, classNames, roleCodes };
   }
 
   private canManageSpaces(actor: AuthenticatedUser): boolean {
@@ -690,7 +715,7 @@ export class SpacesService {
   ): Promise<DocumentSpace> {
     const space = await this.spaces.findOne({
       where: { id, deletedAt: IsNull() },
-      relations: { school: true },
+      relations: { school: true, groups: true },
     });
     if (
       !space ||

@@ -139,7 +139,12 @@ export const DEFAULT_ROLES: DefaultRoleDefinition[] = [
     name: 'Invité',
     description:
       'Compte valide sans aucun droit documentaire tant qu’un administrateur ne lui en donne pas.',
-    permissions: [],
-    documentScopes: [],
+    permissions: [
+      Permission.DocumentsRead,
+      Permission.SpacesRead,
+      Permission.ChatUse,
+    ],
+    // Uniquement les documents partagés explicitement avec lui, son groupe ou son rôle.
+    documentScopes: [DocumentScope.AssignedSpaces],
   },
 ];

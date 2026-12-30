@@ -1,6 +1,6 @@
 import { Transform } from 'class-transformer';
 import {
-  IsArray, IsDateString, IsOptional, IsString, IsUUID, MaxLength,
+  ArrayMaxSize, IsArray, IsDateString, IsOptional, IsString, IsUUID, MaxLength,
 } from 'class-validator';
 
 const parseArray = ({ value }: { value: unknown }): unknown => {
@@ -39,4 +39,22 @@ export class SourceMetadataDto {
   @IsArray()
   @IsUUID('4', { each: true })
   groupIds?: string[];
+
+  /** Classes destinataires (ex. « 3e A »). */
+  @IsOptional()
+  @Transform(parseArray)
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsString({ each: true })
+  @MaxLength(50, { each: true })
+  classNames?: string[];
+
+  /** Codes des rôles destinataires (ex. STUDENT). */
+  @IsOptional()
+  @Transform(parseArray)
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsString({ each: true })
+  @MaxLength(50, { each: true })
+  roleCodes?: string[];
 }

@@ -1,4 +1,4 @@
-import { IsEnum, IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsEnum, IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
 import { SpacePrivacy } from '../entities/document-space.entity';
 
 export class CreateSpaceDto {
@@ -24,4 +24,11 @@ export class CreateSpaceDto {
   @IsOptional()
   @IsEnum(SpacePrivacy)
   privacy?: SpacePrivacy;
+
+  /** Groupes auxquels appartient l'espace : obligatoires si privacy = GROUPS. */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsUUID('4', { each: true })
+  groupIds?: string[];
 }
