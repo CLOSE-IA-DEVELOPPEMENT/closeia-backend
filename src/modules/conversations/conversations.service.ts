@@ -6,8 +6,9 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { Brackets, DataSource, IsNull, Not, Repository } from 'typeorm';
+import { Brackets, DataSource, IsNull, Not, Repository, type SelectQueryBuilder } from 'typeorm';
 import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
+import { AiModelsService } from '../ai-models/ai-models.service';
 import { RoleCode } from '../roles/roles.constants';
 import { User } from '../users/entities/user.entity';
 import { RagService, type RagChatEvent } from '../../rag/rag.service';
@@ -25,16 +26,25 @@ import {
   type ChatLanguage,
 } from './chat-languages';
 import { CreateConversationDto } from './dto/create-conversation.dto';
+import type { HandleReportDto } from './dto/handle-report.dto';
 import { UpdateConversationDto } from './dto/update-conversation.dto';
 
 const DEFAULT_TITLE = 'Nouvelle conversation';
 const MAX_PAGE_SIZE = 100;
+/** Efface le traitement d'un signalement. */
+const NOT_HANDLED = {
+  reportCause: null,
+  reportReply: null,
+  reportHandledAt: null,
+  reportHandledBy: null,
+} as const;
 
 type PageOptions = { limit?: number; cursor?: string };
 type ReportsOptions = {
   page?: number;
   limit?: number;
   search?: string;
+  status?: 'pending' | 'handled';
   from?: string;
   to?: string;
   schoolId?: string;
@@ -93,6 +103,7 @@ export class ConversationsService {
     private readonly dataSource: DataSource,
     private readonly spaces: SpacesService,
     private readonly rag: RagService,
+    private readonly aiModels: AiModelsService,
   ) {}
 
   async create(dto: CreateConversationDto, actor: AuthenticatedUser) {
@@ -267,6 +278,29 @@ export class ConversationsService {
     };
   }
 
+  /** Signalements de l'utilisateur, du plus récent au plus ancien, avec la question posée. */
+  async listOwnReports(actor: AuthenticatedUser) {
+    const { entities, raw } = await this.messages
+      .createQueryBuilder('message')
+      .innerJoin('message.conversation', 'conversation')
+      .addSelect('conversation.title', 'conversationTitle')
+      .addSelect((subQuery) => this.selectQuestion(subQuery), 'question')
+      .where('conversation.userId = :userId', { userId: actor.id })
+      .andWhere('message.role = :role', { role: 'assistant' })
+      .andWhere('message.reportedAt IS NOT NULL')
+      .orderBy('message.reportedAt', 'DESC')
+      .addOrderBy('message.id', 'DESC')
+      .limit(MAX_PAGE_SIZE)
+      .getRawAndEntities<{ question: string | null; conversationTitle: string }>();
+    return {
+      items: entities.map((message, index) => ({
+        ...this.toMessageView(message),
+        question: raw[index].question,
+        conversationTitle: raw[index].conversationTitle,
+      })),
+    };
+  }
+
   async setSaved(
     messageId: string,
     actor: AuthenticatedUser,
@@ -291,14 +325,50 @@ export class ConversationsService {
           reportedAt: new Date(),
           reportReason: details?.reason ?? null,
           reportComment: details?.comment?.trim() || null,
+          ...NOT_HANDLED,
         },
       );
     }
   }
 
-  async dismissReport(
+  async handleReport(
     messageId: string,
     actor: AuthenticatedUser,
+    dto: HandleReportDto,
+  ): Promise<void> {
+    await this.updateReport(messageId, actor, {
+      reportCause: dto.cause,
+      reportReply: dto.reply,
+      reportHandledAt: new Date(),
+      reportHandledBy: actor.id,
+    });
+  }
+
+  dismissReport(messageId: string, actor: AuthenticatedUser): Promise<void> {
+    return this.updateReport(messageId, actor, {
+      reportedAt: null,
+      reportReason: null,
+      reportComment: null,
+      ...NOT_HANDLED,
+    });
+  }
+
+  /** Modifie un signalement visible par cet administrateur (son école, ou toutes). */
+  private async updateReport(
+    messageId: string,
+    actor: AuthenticatedUser,
+    changes: Partial<
+      Pick<
+        ConversationMessage,
+        | 'reportedAt'
+        | 'reportReason'
+        | 'reportComment'
+        | 'reportCause'
+        | 'reportReply'
+        | 'reportHandledAt'
+        | 'reportHandledBy'
+      >
+    >,
   ): Promise<void> {
     const query = this.messages
       .createQueryBuilder('message')
@@ -325,7 +395,7 @@ export class ConversationsService {
 
     const result = await this.messages.update(
       { id: report.id, role: 'assistant', reportedAt: Not(IsNull()) },
-      { reportedAt: null, reportReason: null, reportComment: null },
+      changes,
     );
     if (!result.affected)
       throw new NotFoundException('Signalement introuvable.');
@@ -361,6 +431,7 @@ export class ConversationsService {
       .innerJoin('message.conversation', 'conversation')
       .innerJoin(User, 'user', 'user.id = conversation.userId')
       .leftJoin('user.school', 'school')
+      .leftJoin(User, 'handler', 'handler.id = message.reportHandledBy')
       .where('message.role = :assistantRole', { assistantRole: 'assistant' })
       .andWhere('message.reportedAt IS NOT NULL');
 
@@ -378,6 +449,8 @@ export class ConversationsService {
       query.andWhere('1 = 0');
     }
 
+    if (options.status === 'pending') query.andWhere('message.reportHandledAt IS NULL');
+    if (options.status === 'handled') query.andWhere('message.reportHandledAt IS NOT NULL');
     if (from) query.andWhere('message.reportedAt >= :from', { from });
     if (to) query.andWhere('message.reportedAt < :to', { to });
     const search = options.search?.trim();
@@ -414,6 +487,11 @@ export class ConversationsService {
       .addSelect('message.modelName', 'modelName')
       .addSelect('message.reportReason', 'reportReason')
       .addSelect('message.reportComment', 'reportComment')
+      .addSelect('message.references', 'references')
+      .addSelect('message.reportCause', 'reportCause')
+      .addSelect('message.reportReply', 'reportReply')
+      .addSelect('message.reportHandledAt', 'reportHandledAt')
+      .addSelect(`NULLIF(CONCAT_WS(' ', handler.firstName, handler.lastName), '')`, 'handledByName')
       .addSelect('conversation.id', 'conversationId')
       .addSelect('conversation.title', 'conversationTitle')
       .addSelect('user.id', 'userId')
@@ -421,21 +499,7 @@ export class ConversationsService {
       .addSelect('user.firstName', 'userFirstName')
       .addSelect('user.lastName', 'userLastName')
       .addSelect('school.name', 'schoolName')
-      .addSelect(
-        (subQuery) =>
-          subQuery
-            .select('question.content')
-            .from(ConversationMessage, 'question')
-            .where('question.conversationId = conversation.id')
-            .andWhere('question.role = :questionRole', {
-              questionRole: 'user',
-            })
-            .andWhere('question.createdAt < message.createdAt')
-            .orderBy('question.createdAt', 'DESC')
-            .addOrderBy('question.id', 'DESC')
-            .limit(1),
-        'question',
-      )
+      .addSelect((subQuery) => this.selectQuestion(subQuery), 'question')
       .orderBy('message.reportedAt', 'DESC')
       .addOrderBy('message.id', 'DESC')
       // Avec getRawMany et des jointures, TypeORM ignore skip/take : il faut offset/limit.
@@ -450,6 +514,11 @@ export class ConversationsService {
         modelName: string | null;
         reportReason: string | null;
         reportComment: string | null;
+        references: ChatReference[] | null;
+        reportCause: string | null;
+        reportReply: string | null;
+        reportHandledAt: Date | null;
+        handledByName: string | null;
         conversationId: string;
         conversationTitle: string;
         userId: string;
@@ -471,6 +540,21 @@ export class ConversationsService {
         modelName: report.modelName,
         reason: report.reportReason,
         comment: report.reportComment,
+        references: (report.references ?? []).map(
+          ({ marker, documentName, version, page, excerpt, spaceName }) => ({
+            marker,
+            documentName,
+            version,
+            page,
+            excerpt,
+            spaceName: spaceName ?? null,
+          }),
+        ),
+        status: report.reportHandledAt ? 'handled' : 'pending',
+        cause: report.reportCause,
+        reply: report.reportReply,
+        handledAt: report.reportHandledAt,
+        handledBy: report.handledByName,
         conversation: {
           id: report.conversationId,
           title: report.conversationTitle,
@@ -490,6 +574,19 @@ export class ConversationsService {
         totalPages: Math.max(1, Math.ceil(total / limit)),
       },
     };
+  }
+
+  /** Dernière question posée avant la réponse « message ». */
+  private selectQuestion(subQuery: SelectQueryBuilder<any>) {
+    return subQuery
+      .select('question.content')
+      .from(ConversationMessage, 'question')
+      .where('question.conversationId = conversation.id')
+      .andWhere('question.role = :questionRole', { questionRole: 'user' })
+      .andWhere('question.createdAt < message.createdAt')
+      .orderBy('question.createdAt', 'DESC')
+      .addOrderBy('question.id', 'DESC')
+      .limit(1);
   }
 
   async prepareMessageStream(
@@ -639,6 +736,7 @@ export class ConversationsService {
 
     let modelProvider: string | null = null;
     let modelName: string | null = null;
+    const model = await this.aiModels.modelForChat();
     try {
       for await (const event of this.rag.streamChat({
         question: params.question,
@@ -654,6 +752,7 @@ export class ConversationsService {
               },
             }
           : {}),
+        ...(model ? { model } : {}),
         signal: params.signal,
       })) {
         if (params.signal.aborted) return;
@@ -942,6 +1041,17 @@ export class ConversationsService {
       references: message.references,
       saved: message.saved,
       createdAt: message.createdAt,
+      // La cause retenue et le nom de l'administrateur restent internes au portail.
+      report: message.reportedAt
+        ? {
+            status: message.reportHandledAt ? 'handled' : 'pending',
+            reason: message.reportReason,
+            comment: message.reportComment,
+            reportedAt: message.reportedAt,
+            reply: message.reportReply,
+            handledAt: message.reportHandledAt,
+          }
+        : null,
     };
   }
 }

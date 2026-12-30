@@ -1,6 +1,7 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { DataSource, SelectQueryBuilder, type Repository } from 'typeorm';
 import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
+import { AiModelsService } from '../ai-models/ai-models.service';
 import { RagService } from '../../rag/rag.service';
 import { SpacesService } from '../spaces/spaces.service';
 import { ConversationsService } from './conversations.service';
@@ -35,6 +36,23 @@ describe('ConversationsService reported messages', () => {
     schoolName: 'Institut Exemple',
     reportReason: 'bad_source',
     reportComment: 'Mauvaise page citée',
+    references: [
+      {
+        id: 'interne',
+        marker: 1,
+        documentId: 'interne',
+        spaceId: 'interne',
+        documentName: 'Calendrier.pdf',
+        version: '2',
+        kind: 'pdf',
+        page: 3,
+        excerpt: 'Examens en mai',
+      },
+    ],
+    reportCause: null,
+    reportReply: null,
+    reportHandledAt: null,
+    handledByName: null,
     question: 'Quelle est la date de l’examen ?',
   };
 
@@ -81,6 +99,7 @@ describe('ConversationsService reported messages', () => {
       {} as DataSource,
       {} as SpacesService,
       {} as RagService,
+      {} as AiModelsService,
     );
     return { service, reportQuery, questionQuery, countQuery, messages };
   }
@@ -106,6 +125,21 @@ describe('ConversationsService reported messages', () => {
       modelName: 'gemini-3.8-flash',
       reason: 'bad_source',
       comment: 'Mauvaise page citée',
+      references: [
+        {
+          marker: 1,
+          documentName: 'Calendrier.pdf',
+          version: '2',
+          page: 3,
+          excerpt: 'Examens en mai',
+          spaceName: null,
+        },
+      ],
+      status: 'pending',
+      cause: null,
+      reply: null,
+      handledAt: null,
+      handledBy: null,
       conversation: {
         id: rawReport.conversationId,
         title: rawReport.conversationTitle,
@@ -162,6 +196,7 @@ describe('ConversationsService reported messages', () => {
         dataSource,
         {} as SpacesService,
         {} as RagService,
+        {} as AiModelsService,
       );
       const result = await service.listReportedMessages(actor, {
         page: 2,
@@ -203,8 +238,38 @@ describe('ConversationsService reported messages', () => {
         role: 'assistant',
         reportedAt: expect.anything(),
       }),
-      { reportedAt: null, reportReason: null, reportComment: null },
+      expect.objectContaining({
+        reportedAt: null,
+        reportReason: null,
+        reportCause: null,
+        reportHandledAt: null,
+      }),
     );
+  });
+
+  it('records the cause, the reply and the administrator who handled a report', async () => {
+    const { service, messages } = setup();
+
+    await service.handleReport(rawReport.id, actor, {
+      cause: 'model',
+      reply: 'L’examen a lieu en mai.',
+    });
+
+    expect(messages.update).toHaveBeenCalledWith(expect.anything(), {
+      reportCause: 'model',
+      reportReply: 'L’examen a lieu en mai.',
+      reportHandledAt: expect.any(Date),
+      reportHandledBy: actor.id,
+    });
+  });
+
+  it('does not handle a report outside the administrator school scope', async () => {
+    const { service, messages } = setup(false);
+
+    await expect(
+      service.handleReport(rawReport.id, actor, { cause: 'model', reply: 'x' }),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(messages.update).not.toHaveBeenCalled();
   });
 
   it('does not dismiss a report outside the administrator school scope', async () => {

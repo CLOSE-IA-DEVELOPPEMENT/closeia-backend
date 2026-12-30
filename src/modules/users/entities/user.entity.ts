@@ -12,7 +12,7 @@ export enum UserStatus {
   INVITED = 'INVITED',
 }
 
-/** Section linguistique d'un élève. */
+/** Section linguistique d'un étudiant. */
 export enum LanguageSection {
   FRANCOPHONE = 'FRANCOPHONE',
   ANGLOPHONE = 'ANGLOPHONE',
@@ -20,6 +20,10 @@ export enum LanguageSection {
 
 @Entity('users')
 @Check('email = LOWER(email)')
+@Index('uq_users_school_matricule', ['schoolId', 'matricule'], {
+  unique: true,
+  where: '"matricule" IS NOT NULL',
+})
 export class User {
   @PrimaryGeneratedColumn('uuid') id!: string;
 
@@ -43,7 +47,10 @@ export class User {
   @Column({ type: 'enum', enum: UserStatus, default: UserStatus.ACTIVE })
   status!: UserStatus;
 
-  /** Classe et section : renseignées uniquement pour les élèves. */
+  /** Numéro de l'étudiant, unique dans son établissement (index uq_users_school_matricule). */
+  @Column({ type: 'varchar', length: 30, nullable: true }) matricule!: string | null;
+
+  /** Classe et section : renseignées uniquement pour les étudiants. */
   @Column({ type: 'varchar', length: 50, nullable: true }) className!: string | null;
 
   @Column({ type: 'enum', enum: LanguageSection, nullable: true })

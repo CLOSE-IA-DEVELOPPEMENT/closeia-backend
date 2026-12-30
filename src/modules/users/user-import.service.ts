@@ -10,6 +10,7 @@ export type ImportedUserInput = Pick<
   'email' | 'firstName' | 'lastName' | 'roleCode'
 > & {
   password?: string;
+  matricule?: string;
   className?: string;
   languageSection?: LanguageSection;
   rowNumber: number;
@@ -26,6 +27,7 @@ const REQUIRED_COLUMNS = [
 const COLUMN_ALIASES: Record<
   | (typeof REQUIRED_COLUMNS)[number]
   | 'password'
+  | 'matricule'
   | 'className'
   | 'languageSection',
   string[]
@@ -35,6 +37,7 @@ const COLUMN_ALIASES: Record<
   lastName: ['lastname', 'nom', 'familyname'],
   roleCode: ['rolecode', 'role', 'codeuniforme', 'profil'],
   password: ['password', 'motdepasse', 'motdepasseinitial'],
+  matricule: ['matricule', 'studentnumber', 'numeroetudiant'],
   className: ['classname', 'classe', 'class'],
   languageSection: ['languagesection', 'section', 'sectionlinguistique'],
 };
@@ -172,6 +175,7 @@ export class UserImportService {
         lastName: read('lastName'),
         roleCode: read('roleCode').toUpperCase(),
         password: read('password') || undefined,
+        matricule: read('matricule').toUpperCase() || undefined,
         className: read('className') || undefined,
         languageSection: this.readSection(read('languageSection')),
         rowNumber: index + 2,

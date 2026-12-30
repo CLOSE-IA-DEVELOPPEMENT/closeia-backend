@@ -85,7 +85,7 @@ describe('UsersService', () => {
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  describe('informations des élèves', () => {
+  describe('informations des étudiants', () => {
     const actor = {
       id: 'creator',
       email: 'creator@school-a.example',
@@ -110,26 +110,30 @@ describe('UsersService', () => {
     };
 
     it.each([
-      ['classe manquante', 'STUDENT', { languageSection: 'FRANCOPHONE' }, /classe est obligatoire/],
-      ['section manquante', 'STUDENT', { className: '3e A' }, /francophone ou anglophone/],
-      ['section inconnue', 'STUDENT', { className: '3e A', languageSection: 'BILINGUE' }, /francophone ou anglophone/],
-      ['classe trop longue', 'STUDENT', { className: 'x'.repeat(51), languageSection: 'ANGLOPHONE' }, /50 caractères/],
-      ['classe pour un non-élève', 'STAFF', { className: '3e A' }, /que les élèves/],
+      ['matricule manquant', 'STUDENT', { className: '3e A', languageSection: 'FRANCOPHONE' }, /matricule est obligatoire/],
+      ['matricule mal formé', 'STUDENT', { matricule: 'A B', className: '3e A', languageSection: 'FRANCOPHONE' }, /lettres, des chiffres/],
+      ['matricule pour un non-étudiant', 'STAFF', { matricule: '24G001' }, /que les étudiants/],
+      ['classe manquante', 'STUDENT', { matricule: '24G001', languageSection: 'FRANCOPHONE' }, /classe est obligatoire/],
+      ['section manquante', 'STUDENT', { matricule: '24G001', className: '3e A' }, /francophone ou anglophone/],
+      ['section inconnue', 'STUDENT', { matricule: '24G001', className: '3e A', languageSection: 'BILINGUE' }, /francophone ou anglophone/],
+      ['classe trop longue', 'STUDENT', { matricule: '24G001', className: 'x'.repeat(51), languageSection: 'ANGLOPHONE' }, /50 caractères/],
+      ['classe pour un non-étudiant', 'STAFF', { className: '3e A' }, /que les étudiants/],
     ])('refuse : %s', async (_label, roleCode, info, message) => {
       await expect(create(roleCode, info)).rejects.toThrow(message);
     });
 
-    it('modifie la classe d’un élève et refuse celle d’un autre rôle', async () => {
+    it('modifie la classe d’un étudiant et refuse celle d’un autre rôle', async () => {
       const user = {
         id: 'u1',
         schoolId: 'school-a',
+        matricule: null,
         className: '3e A',
         languageSection: 'FRANCOPHONE',
       };
       userRepository.findOneBy.mockResolvedValue(user);
       userRepository.findOne.mockResolvedValue({
         ...user,
-        assignments: [{ role: { code: 'STUDENT', name: 'Élève' } }],
+        assignments: [{ role: { code: 'STUDENT', name: 'Étudiant' } }],
       });
       await service.updateAdminUser('u1', { className: '2nde C' }, actor);
       expect(userRepository.save).toHaveBeenCalledWith(
@@ -143,7 +147,7 @@ describe('UsersService', () => {
       });
       await expect(
         service.updateAdminUser('u1', { className: '2nde C' }, actor),
-      ).rejects.toThrow(/que les élèves/);
+      ).rejects.toThrow(/que les étudiants/);
       expect(userRepository.save).not.toHaveBeenCalled();
     });
   });
@@ -152,12 +156,12 @@ describe('UsersService', () => {
     userRepository.findOne.mockResolvedValue({
       id: 'target-user',
       email: 'student@school-a.example',
-      firstName: 'Élève',
+      firstName: 'Étudiant',
       lastName: 'Test',
       status: UserStatus.INVITED,
       schoolId: 'school-a',
       school: { name: 'Établissement A' },
-      assignments: [{ role: { code: 'STUDENT', name: 'Élève' } }],
+      assignments: [{ role: { code: 'STUDENT', name: 'Étudiant' } }],
     });
     const actor = {
       id: 'school-admin',
@@ -176,10 +180,10 @@ describe('UsersService', () => {
     });
     expect(welcomeEmail.sendWelcome).toHaveBeenCalledWith({
       email: 'student@school-a.example',
-      firstName: 'Élève',
+      firstName: 'Étudiant',
       lastName: 'Test',
       roleCode: 'STUDENT',
-      roleName: 'Élève',
+      roleName: 'Étudiant',
       schoolName: 'Établissement A',
     });
   });
@@ -188,12 +192,12 @@ describe('UsersService', () => {
     userRepository.findOne.mockResolvedValue({
       id: 'target-user',
       email: 'student@school-a.example',
-      firstName: 'Élève',
+      firstName: 'Étudiant',
       lastName: 'Test',
       status: UserStatus.ACTIVE,
       schoolId: 'school-a',
       school: { name: 'Établissement A' },
-      assignments: [{ role: { code: 'STUDENT', name: 'Élève' } }],
+      assignments: [{ role: { code: 'STUDENT', name: 'Étudiant' } }],
     });
 
     await expect(
