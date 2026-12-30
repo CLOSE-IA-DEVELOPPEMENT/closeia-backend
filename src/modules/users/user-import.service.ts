@@ -3,11 +3,17 @@ import { parse } from 'csv-parse/sync';
 import ExcelJS from 'exceljs';
 import { PDFParse } from 'pdf-parse';
 import type { CreateUserDto } from './dto/create-user.dto';
+import { LanguageSection } from './entities/user.entity';
 
 export type ImportedUserInput = Pick<
   CreateUserDto,
   'email' | 'firstName' | 'lastName' | 'roleCode'
-> & { password?: string; rowNumber: number };
+> & {
+  password?: string;
+  className?: string;
+  languageSection?: LanguageSection;
+  rowNumber: number;
+};
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const MAX_ROWS = 200;
@@ -18,7 +24,10 @@ const REQUIRED_COLUMNS = [
   'roleCode',
 ] as const;
 const COLUMN_ALIASES: Record<
-  (typeof REQUIRED_COLUMNS)[number] | 'password',
+  | (typeof REQUIRED_COLUMNS)[number]
+  | 'password'
+  | 'className'
+  | 'languageSection',
   string[]
 > = {
   email: ['email', 'mail', 'adresseemail', 'courriel'],
@@ -26,6 +35,8 @@ const COLUMN_ALIASES: Record<
   lastName: ['lastname', 'nom', 'familyname'],
   roleCode: ['rolecode', 'role', 'codeuniforme', 'profil'],
   password: ['password', 'motdepasse', 'motdepasseinitial'],
+  className: ['classname', 'classe', 'class'],
+  languageSection: ['languagesection', 'section', 'sectionlinguistique'],
 };
 
 @Injectable()
@@ -161,6 +172,8 @@ export class UserImportService {
         lastName: read('lastName'),
         roleCode: read('roleCode').toUpperCase(),
         password: read('password') || undefined,
+        className: read('className') || undefined,
+        languageSection: this.readSection(read('languageSection')),
         rowNumber: index + 2,
       });
     }
@@ -169,6 +182,15 @@ export class UserImportService {
         'Le fichier ne contient aucun utilisateur à importer.',
       );
     return records;
+  }
+
+  /** Accepte « Francophone », « FR », « Anglophone », « EN »… Une valeur inconnue est refusée plus tard, pour cette ligne seulement. */
+  private readSection(value: string): LanguageSection | undefined {
+    const section = value.toUpperCase();
+    if (!section) return undefined;
+    if (section === 'FR') return LanguageSection.FRANCOPHONE;
+    if (section === 'EN') return LanguageSection.ANGLOPHONE;
+    return section as LanguageSection;
   }
 
   private cellText(value: unknown): string {

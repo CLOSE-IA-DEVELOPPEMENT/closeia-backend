@@ -45,6 +45,8 @@ describe('ConversationsService streaming', () => {
       conversationExists?: boolean;
       sources?: DocumentSource[];
       events?: RagChatEvent[];
+      existingQuestion?: Record<string, unknown> | null;
+      existingAnswer?: Record<string, unknown> | null;
     } = {},
   ) {
     const conversationRepository = {
@@ -54,8 +56,17 @@ describe('ConversationsService streaming', () => {
           options.conversationExists === false ? null : conversation,
         ),
     };
+    const answerQuery: Record<string, jest.Mock> = {};
+    for (const name of ['where', 'andWhere', 'orderBy', 'addOrderBy']) {
+      answerQuery[name] = jest.fn(() => answerQuery);
+    }
+    answerQuery.getOne = jest.fn().mockResolvedValue(options.existingAnswer ?? null);
     const messageRepository = {
       find: jest.fn().mockResolvedValue([]),
+      findOne: jest.fn().mockResolvedValue(options.existingQuestion ?? null),
+      delete: jest.fn().mockResolvedValue(undefined),
+      update: jest.fn().mockResolvedValue(undefined),
+      createQueryBuilder: jest.fn(() => answerQuery),
     };
     const messageWriter = {
       create: jest.fn((value) => value),
@@ -116,7 +127,7 @@ describe('ConversationsService streaming', () => {
       spaces as unknown as SpacesService,
       rag as unknown as RagService,
     );
-    return { service, dataSource, messageWriter, spaces, rag };
+    return { service, dataSource, messageWriter, messageRepository, spaces, rag };
   }
 
   it('relays RAG events and persists the exchange after completion', async () => {
@@ -361,5 +372,73 @@ describe('ConversationsService streaming', () => {
     expect(saved).toEqual([
       expect.objectContaining({ role: 'user', content: 'Question sans réponse' }),
     ]);
+  });
+
+  it('stores the client message id with the question', async () => {
+    const { service, messageWriter } = createService();
+    const stream = await service.prepareMessageStream(
+      conversationId,
+      'Question hors ligne',
+      actor,
+      new AbortController().signal,
+      undefined,
+      'q_abc_123',
+    );
+    for await (const event of stream) void event;
+    expect(messageWriter.create).toHaveBeenCalledWith(
+      expect.objectContaining({ role: 'user', clientMessageId: 'q_abc_123' }),
+    );
+  });
+
+  it('replays the saved answer instead of calling the RAG again', async () => {
+    const { service, rag, messageWriter } = createService({
+      existingQuestion: { id: 'old-question', createdAt: new Date('2026-01-02') },
+      existingAnswer: {
+        id: 'old-answer',
+        status: 'done',
+        content: 'Réponse déjà enregistrée.',
+        references: [{ id: 'r1', marker: 1 }],
+        modelProvider: 'google',
+        modelName: 'gemini',
+      },
+    });
+    const stream = await service.prepareMessageStream(
+      conversationId,
+      'Question renvoyée',
+      actor,
+      new AbortController().signal,
+      undefined,
+      'q_abc_123',
+    );
+    const received: RagChatEvent[] = [];
+    for await (const event of stream) received.push(event);
+
+    expect(rag.streamChat).not.toHaveBeenCalled();
+    expect(messageWriter.save).not.toHaveBeenCalled();
+    expect(received.map((event) => event.type)).toEqual(['references', 'text', 'done']);
+    expect(received[2]).toMatchObject({
+      type: 'done',
+      userMessageId: 'old-question',
+      messageId: 'old-answer',
+    });
+  });
+
+  it('redoes a question whose answer was never saved', async () => {
+    const { service, rag, messageRepository } = createService({
+      existingQuestion: { id: 'orphan-question', createdAt: new Date('2026-01-02') },
+      existingAnswer: null,
+    });
+    const stream = await service.prepareMessageStream(
+      conversationId,
+      'Question interrompue',
+      actor,
+      new AbortController().signal,
+      undefined,
+      'q_abc_123',
+    );
+    for await (const event of stream) void event;
+
+    expect(messageRepository.delete).toHaveBeenCalledWith({ id: 'orphan-question' });
+    expect(rag.streamChat).toHaveBeenCalled();
   });
 });

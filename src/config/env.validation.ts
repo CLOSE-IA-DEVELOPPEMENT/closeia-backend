@@ -46,6 +46,12 @@ export class EnvironmentVariables {
   @MinLength(32, { message: 'JWT_SECRET doit contenir au moins 32 caractères' })
   JWT_SECRET!: string;
 
+  /** Signe le journal d'audit. Ne plus la changer ensuite : les traces déjà signées seraient jugées altérées. */
+  @IsOptional()
+  @IsString()
+  @MinLength(32, { message: 'AUDIT_SECRET doit contenir au moins 32 caractères' })
+  AUDIT_SECRET?: string;
+
   @IsString() @IsNotEmpty() JWT_EXPIRES_IN: string = '8h';
   @IsString() @IsNotEmpty() JWT_REMEMBER_EXPIRES_IN: string = '7d';
 
@@ -86,6 +92,12 @@ export class EnvironmentVariables {
   @IsOptional()
   @IsString()
   RAG_API_KEY?: string;
+
+  // Nombre maximal de requêtes par minute et par adresse IP (600 par défaut).
+  @IsOptional()
+  @IsInt()
+  @Min(10)
+  THROTTLE_LIMIT?: number;
 }
 
 export function validateEnv(

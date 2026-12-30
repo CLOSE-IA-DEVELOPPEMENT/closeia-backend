@@ -9,4 +9,4 @@ export const SCHOOLS_SEED: SchoolSeed[] = [
   { code: 'IUSJ', name: 'Institut Universitaire Saint Jean du Cameroun', domains: ['universitesaintjean.org'] },
   { code: 'SJM', name: 'Saint Jean Management', domains: ['saintjeanmanagement.org'] },
   { code: 'CPGE', name: 'CPGE Saint-Jean (Prépa Saint Jean)', domains: ['cpgesaintjean.org'] },
-];
+];

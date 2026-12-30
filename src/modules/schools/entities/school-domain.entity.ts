@@ -15,4 +15,4 @@ export class SchoolDomain {
   @ManyToOne(() => School, (s) => s.domains, { onDelete: 'CASCADE', nullable: false })
   @JoinColumn({ name: 'schoolId' })
   school!: Relation<School>;
-}
+}

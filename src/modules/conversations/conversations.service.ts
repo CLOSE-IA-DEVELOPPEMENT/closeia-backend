@@ -278,12 +278,20 @@ export class ConversationsService {
     }
   }
 
-  async report(messageId: string, actor: AuthenticatedUser): Promise<void> {
+  async report(
+    messageId: string,
+    actor: AuthenticatedUser,
+    details?: { reason?: string; comment?: string },
+  ): Promise<void> {
     const message = await this.requireAssistantMessage(messageId, actor.id);
     if (!message.reportedAt) {
       await this.messages.update(
         { id: message.id },
-        { reportedAt: new Date() },
+        {
+          reportedAt: new Date(),
+          reportReason: details?.reason ?? null,
+          reportComment: details?.comment?.trim() || null,
+        },
       );
     }
   }
@@ -317,7 +325,7 @@ export class ConversationsService {
 
     const result = await this.messages.update(
       { id: report.id, role: 'assistant', reportedAt: Not(IsNull()) },
-      { reportedAt: null },
+      { reportedAt: null, reportReason: null, reportComment: null },
     );
     if (!result.affected)
       throw new NotFoundException('Signalement introuvable.');
@@ -404,6 +412,8 @@ export class ConversationsService {
       .addSelect('message.createdAt', 'answeredAt')
       .addSelect('message.modelProvider', 'modelProvider')
       .addSelect('message.modelName', 'modelName')
+      .addSelect('message.reportReason', 'reportReason')
+      .addSelect('message.reportComment', 'reportComment')
       .addSelect('conversation.id', 'conversationId')
       .addSelect('conversation.title', 'conversationTitle')
       .addSelect('user.id', 'userId')
@@ -437,6 +447,8 @@ export class ConversationsService {
         answeredAt: Date;
         modelProvider: string | null;
         modelName: string | null;
+        reportReason: string | null;
+        reportComment: string | null;
         conversationId: string;
         conversationTitle: string;
         userId: string;
@@ -456,6 +468,8 @@ export class ConversationsService {
         answeredAt: report.answeredAt,
         modelProvider: report.modelProvider,
         modelName: report.modelName,
+        reason: report.reportReason,
+        comment: report.reportComment,
         conversation: {
           id: report.conversationId,
           title: report.conversationTitle,
@@ -483,11 +497,20 @@ export class ConversationsService {
     actor: AuthenticatedUser,
     signal: AbortSignal,
     language?: ChatLanguage,
+    clientMessageId?: string,
   ): Promise<AsyncIterable<SseEvent>> {
     const conversation = await this.requireConversation(
       conversationId,
       actor.id,
     );
+    // Question déjà reçue (renvoyée après une coupure réseau) : on rejoue la réponse enregistrée.
+    if (clientMessageId) {
+      const replay = await this.replayDelivered(
+        conversation.id,
+        clientMessageId,
+      );
+      if (replay) return replay;
+    }
     const accessible = await this.spaces.readableChatSources(
       conversation.spaceId,
       actor,
@@ -526,8 +549,50 @@ export class ConversationsService {
       sourcesByVersion,
       history,
       language,
+      clientMessageId,
       signal,
     });
+  }
+
+  // Si la question portant cet identifiant a déjà été traitée, renvoie sa réponse sans rappeler le RAG.
+  // Si seule la question avait été enregistrée (envoi interrompu), on la retire : elle sera refaite.
+  private async replayDelivered(
+    conversationId: string,
+    clientMessageId: string,
+  ): Promise<AsyncIterable<SseEvent> | null> {
+    const question = await this.messages.findOne({
+      where: { conversationId, role: 'user', clientMessageId },
+    });
+    if (!question) return null;
+    const answer = await this.messages
+      .createQueryBuilder('message')
+      .where('message.conversationId = :conversationId', { conversationId })
+      .andWhere('message.role = :role', { role: 'assistant' })
+      .andWhere('message.createdAt >= :after', { after: question.createdAt })
+      .orderBy('message.createdAt', 'ASC')
+      .addOrderBy('message.id', 'ASC')
+      .getOne();
+    if (!answer) {
+      await this.messages.delete({ id: question.id });
+      return null;
+    }
+    return (async function* (): AsyncGenerator<SseEvent> {
+      const ids = { userMessageId: question.id, messageId: answer.id };
+      if (answer.status === 'insufficient') {
+        yield { type: 'insufficient' };
+      } else {
+        if (answer.references.length > 0) {
+          yield { type: 'references', references: answer.references };
+        }
+        yield { type: 'text', delta: answer.content };
+      }
+      yield {
+        type: 'done',
+        ...(answer.modelProvider ? { provider: answer.modelProvider } : {}),
+        ...(answer.modelName ? { model: answer.modelName } : {}),
+        ...ids,
+      };
+    })();
   }
 
   private async *runStream(params: {
@@ -540,6 +605,7 @@ export class ConversationsService {
     sourcesByVersion: Map<string, DocumentSource>;
     history: { role: 'user' | 'assistant'; content: string }[];
     language?: ChatLanguage;
+    clientMessageId?: string;
     signal: AbortSignal;
   }): AsyncGenerator<SseEvent> {
     if (params.signal.aborted) return;
@@ -728,6 +794,7 @@ export class ConversationsService {
       question: string;
       actorId: string;
       language?: ChatLanguage;
+      clientMessageId?: string;
     },
     answer: string,
     references: ChatReference[],
@@ -756,6 +823,7 @@ export class ConversationsService {
           references: [],
           saved: false,
           reportedAt: null,
+          clientMessageId: params.clientMessageId ?? null,
           createdAt: new Date(),
         }),
       );
@@ -773,6 +841,7 @@ export class ConversationsService {
       conversation: Conversation;
       question: string;
       actorId: string;
+      clientMessageId?: string;
     },
     answer: string,
     references: ChatReference[],
@@ -792,6 +861,7 @@ export class ConversationsService {
           references: [],
           saved: false,
           reportedAt: null,
+          clientMessageId: params.clientMessageId ?? null,
           createdAt,
         }),
         manager.getRepository(ConversationMessage).create({

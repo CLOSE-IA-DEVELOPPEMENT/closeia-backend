@@ -56,4 +56,4 @@ export function parseSchoolEmail(raw: unknown): ParseResult {
       lastName: capitalize(last.replace(/[0-9]+$/, '')),
     },
   };
-}
+}

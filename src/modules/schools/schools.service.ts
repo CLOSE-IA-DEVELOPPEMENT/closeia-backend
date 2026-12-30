@@ -43,4 +43,4 @@ export class SchoolsService {
     const rows = await this.domains.find({ relations: { school: true } });
     return rows.filter((r) => r.school.isActive).map((r) => r.domain);
   }
-}
+}

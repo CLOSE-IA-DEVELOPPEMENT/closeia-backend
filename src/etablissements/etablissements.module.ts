@@ -12,4 +12,4 @@ import { EtablissementsService } from './etablissements.service';
   providers: [EtablissementsService],
   exports: [EtablissementsService],
 })
-export class EtablissementsModule {}
+export class EtablissementsModule {}
