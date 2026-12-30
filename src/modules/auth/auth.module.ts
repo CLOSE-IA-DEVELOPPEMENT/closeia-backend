@@ -41,4 +41,4 @@ import { SchoolsModule } from '../schools/schools.module';
   providers: [AuthService, GoogleVerifierService, SessionsService, JwtStrategy], // JwtStrategy était absente
   exports: [AuthService],
 })
-export class AuthModule {}
+export class AuthModule {}

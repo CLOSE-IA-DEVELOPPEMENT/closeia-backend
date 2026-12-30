@@ -28,6 +28,10 @@ export type ChatReference = {
 @Entity('conversation_messages')
 @Index('idx_conversation_messages_order', ['conversationId', 'createdAt', 'id'])
 @Index('idx_conversation_messages_saved', ['saved', 'createdAt'])
+@Index('uq_conversation_messages_client_id', ['conversationId', 'clientMessageId'], {
+  unique: true,
+  where: '"clientMessageId" IS NOT NULL',
+})
 export class ConversationMessage {
   @PrimaryGeneratedColumn('uuid')
   id!: string;
@@ -64,6 +68,17 @@ export class ConversationMessage {
 
   @Column({ type: 'timestamptz', nullable: true })
   reportedAt!: Date | null;
+
+  // Motif et commentaire choisis par l'utilisateur au moment du signalement.
+  @Column({ type: 'varchar', length: 32, nullable: true })
+  reportReason!: string | null;
+
+  @Column({ type: 'varchar', length: 300, nullable: true })
+  reportComment!: string | null;
+
+  // Identifiant d'une question envoyée par le téléphone (évite un doublon si elle est renvoyée).
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  clientMessageId!: string | null;
 
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt!: Date;

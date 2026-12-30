@@ -23,4 +23,4 @@ export class QueryEtablissementDto {
   @IsBoolean()
   @IsOptional()
   actif?: boolean;
-}
+}

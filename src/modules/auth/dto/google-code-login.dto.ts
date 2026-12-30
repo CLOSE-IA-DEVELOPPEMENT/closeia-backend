@@ -9,4 +9,4 @@ export class GoogleCodeLoginDto {
 
   @IsOptional() @IsBoolean()
   rememberMe?: boolean;
-}
+}

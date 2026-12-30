@@ -29,4 +29,4 @@ export class AppException extends HttpException {
   constructor(status: HttpStatus, code: ErrorCodeValue, message: string, details?: ErrorDetails) {
     super({ code, message, ...(details?.email ? { details: { email: details.email } } : {}) }, status);
   }
-}
+}

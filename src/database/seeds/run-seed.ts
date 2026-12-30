@@ -89,4 +89,4 @@ async function main(): Promise<void> {
 main().catch((err) => {
   console.error('Seed échoué :', err instanceof Error ? err.message : err);
   process.exit(1);
-});
+});

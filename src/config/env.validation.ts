@@ -86,6 +86,12 @@ export class EnvironmentVariables {
   @IsOptional()
   @IsString()
   RAG_API_KEY?: string;
+
+  // Nombre maximal de requêtes par minute et par adresse IP (600 par défaut).
+  @IsOptional()
+  @IsInt()
+  @Min(10)
+  THROTTLE_LIMIT?: number;
 }
 
 export function validateEnv(

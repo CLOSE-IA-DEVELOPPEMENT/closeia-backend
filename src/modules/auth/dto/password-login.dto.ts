@@ -11,4 +11,4 @@ export class PasswordLoginDto {
 
   @IsOptional() @IsBoolean()
   rememberMe?: boolean;
-}
+}
