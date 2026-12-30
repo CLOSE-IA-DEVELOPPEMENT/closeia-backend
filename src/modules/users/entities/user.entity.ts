@@ -12,6 +12,12 @@ export enum UserStatus {
   INVITED = 'INVITED',
 }
 
+/** Section linguistique d'un élève. */
+export enum LanguageSection {
+  FRANCOPHONE = 'FRANCOPHONE',
+  ANGLOPHONE = 'ANGLOPHONE',
+}
+
 @Entity('users')
 @Check('email = LOWER(email)')
 export class User {
@@ -36,6 +42,12 @@ export class User {
 
   @Column({ type: 'enum', enum: UserStatus, default: UserStatus.ACTIVE })
   status!: UserStatus;
+
+  /** Classe et section : renseignées uniquement pour les élèves. */
+  @Column({ type: 'varchar', length: 50, nullable: true }) className!: string | null;
+
+  @Column({ type: 'enum', enum: LanguageSection, nullable: true })
+  languageSection!: LanguageSection | null;
 
   @Column({ type: 'uuid', nullable: true }) schoolId!: string | null;
 

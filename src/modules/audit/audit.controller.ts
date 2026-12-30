@@ -21,4 +21,9 @@ export class AuditController {
   findAll(@CurrentUser() actor: AuthenticatedUser, @Query() query: QueryAuditDto) {
     return this.audit.findAll(actor, query);
   }
+
+  @Get('integrity')
+  verifyIntegrity(@CurrentUser() actor: AuthenticatedUser) {
+    return this.audit.verifyIntegrity(actor);
+  }
 }

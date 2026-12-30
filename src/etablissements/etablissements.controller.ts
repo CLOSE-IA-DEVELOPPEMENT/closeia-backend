@@ -88,4 +88,4 @@ export class EtablissementsController {
   async remove(@Param('id', ParseUUIDPipe) id: string) {
     await this.service.remove(id);
   }
-}
+}

@@ -111,6 +111,7 @@ export class ConversationsController {
         actor,
         abort.signal,
         dto.language,
+        dto.clientMessageId,
       );
     } catch (error) {
       request.off('aborted', close);

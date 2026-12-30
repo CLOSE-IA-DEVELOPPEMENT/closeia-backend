@@ -85,6 +85,69 @@ describe('UsersService', () => {
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
+  describe('informations des élèves', () => {
+    const actor = {
+      id: 'creator',
+      email: 'creator@school-a.example',
+      schoolId: 'school-a',
+      roles: ['SCHOOL_ADMIN'],
+      permissions: ['users.write'],
+      documentScopes: ['SCHOOL'],
+      sessionId: 'session',
+    };
+    const base = {
+      email: 'marie.ngo@school-a.example',
+      firstName: 'Marie',
+      lastName: 'Ngo',
+      schoolId: 'school-a',
+    };
+    const create = (roleCode: string, info: object) => {
+      rolesService.assertAssignableRole.mockResolvedValue({
+        code: roleCode,
+        name: roleCode,
+      } as never);
+      return service.createAdminUser({ ...base, roleCode, ...info }, actor);
+    };
+
+    it.each([
+      ['classe manquante', 'STUDENT', { languageSection: 'FRANCOPHONE' }, /classe est obligatoire/],
+      ['section manquante', 'STUDENT', { className: '3e A' }, /francophone ou anglophone/],
+      ['section inconnue', 'STUDENT', { className: '3e A', languageSection: 'BILINGUE' }, /francophone ou anglophone/],
+      ['classe trop longue', 'STUDENT', { className: 'x'.repeat(51), languageSection: 'ANGLOPHONE' }, /50 caractères/],
+      ['classe pour un non-élève', 'STAFF', { className: '3e A' }, /que les élèves/],
+    ])('refuse : %s', async (_label, roleCode, info, message) => {
+      await expect(create(roleCode, info)).rejects.toThrow(message);
+    });
+
+    it('modifie la classe d’un élève et refuse celle d’un autre rôle', async () => {
+      const user = {
+        id: 'u1',
+        schoolId: 'school-a',
+        className: '3e A',
+        languageSection: 'FRANCOPHONE',
+      };
+      userRepository.findOneBy.mockResolvedValue(user);
+      userRepository.findOne.mockResolvedValue({
+        ...user,
+        assignments: [{ role: { code: 'STUDENT', name: 'Élève' } }],
+      });
+      await service.updateAdminUser('u1', { className: '2nde C' }, actor);
+      expect(userRepository.save).toHaveBeenCalledWith(
+        expect.objectContaining({ className: '2nde C', languageSection: 'FRANCOPHONE' }),
+      );
+
+      userRepository.save.mockClear();
+      userRepository.findOne.mockResolvedValue({
+        ...user,
+        assignments: [{ role: { code: 'STAFF', name: 'Personnel' } }],
+      });
+      await expect(
+        service.updateAdminUser('u1', { className: '2nde C' }, actor),
+      ).rejects.toThrow(/que les élèves/);
+      expect(userRepository.save).not.toHaveBeenCalled();
+    });
+  });
+
   it('resends a welcome invitation only to invited users in the administrator scope', async () => {
     userRepository.findOne.mockResolvedValue({
       id: 'target-user',

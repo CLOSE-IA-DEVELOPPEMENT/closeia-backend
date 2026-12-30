@@ -12,7 +12,7 @@ import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, QueryFailedError, Repository } from 'typeorm';
 import * as argon2 from 'argon2';
 import { AppException, ErrorCode } from '../../common/filters/app-exception';
-import { User, UserStatus } from './entities/user.entity';
+import { LanguageSection, User, UserStatus } from './entities/user.entity';
 import { RolesService } from '../roles/roles.service';
 import { DEFAULT_ROLE_CODE, RoleCode } from '../roles/roles.constants';
 import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
@@ -38,6 +38,8 @@ export interface AdminUserView {
   lastName: string;
   avatarUrl: string | null;
   status: UserStatus;
+  className: string | null;
+  languageSection: LanguageSection | null;
   school: { id: string; name: string } | null;
   roles: { code: string; name: string }[];
   lastLoginAt: Date | null;
@@ -203,7 +205,7 @@ export class UsersService {
       qb.andWhere('user.status = :status', { status: query.status });
     if (query.search) {
       qb.andWhere(
-        '(user.email ILIKE :search OR user.firstName ILIKE :search OR user.lastName ILIKE :search)',
+        '(user.email ILIKE :search OR user.firstName ILIKE :search OR user.lastName ILIKE :search OR user.className ILIKE :search)',
         { search: `%${query.search}%` },
       );
     }
@@ -374,6 +376,7 @@ export class UsersService {
         'Un mot de passe initial ne peut être défini que pour un administrateur.',
       );
     }
+    this.assertStudentInfo(role.code === RoleCode.Student, dto);
     const schoolId = this.resolveSchoolScope(dto.schoolId, actor, true);
     const email = normalizeEmail(dto.email);
     const school = await this.assertSchoolEmail(email, schoolId);
@@ -397,6 +400,8 @@ export class UsersService {
             email,
             firstName: dto.firstName,
             lastName: dto.lastName,
+            className: dto.className || null,
+            languageSection: dto.languageSection ?? null,
             schoolId,
             passwordHash,
             status: requiresPassword ? UserStatus.ACTIVE : UserStatus.INVITED,
@@ -510,6 +515,8 @@ export class UsersService {
       lastName: row.lastName,
       roleCode: row.roleCode,
       password: row.password,
+      className: row.className,
+      languageSection: row.languageSection,
       schoolId,
     };
   }
@@ -543,6 +550,17 @@ export class UsersService {
     this.assertInScope(user, actor);
     if (dto.firstName !== undefined) user.firstName = dto.firstName;
     if (dto.lastName !== undefined) user.lastName = dto.lastName;
+    if (dto.className != null || dto.languageSection != null) {
+      const className = dto.className ?? user.className ?? undefined;
+      const languageSection = dto.languageSection ?? user.languageSection ?? undefined;
+      const { roles } = await this.findAdminUser(id, actor);
+      this.assertStudentInfo(
+        roles.some((role) => role.code === RoleCode.Student),
+        { className, languageSection },
+      );
+      user.className = className ?? null;
+      user.languageSection = languageSection ?? null;
+    }
     await this.users.save(user);
     return this.findAdminUser(id, actor);
   }
@@ -590,6 +608,37 @@ export class UsersService {
         );
       }
       throw error;
+    }
+  }
+
+  /** Un élève a toujours une classe et une section ; les autres rôles n'en ont jamais. L'import passe aussi par ici. */
+  private assertStudentInfo(
+    isStudent: boolean,
+    info: Pick<CreateUserDto, 'className' | 'languageSection'>,
+  ): void {
+    if (!isStudent) {
+      if (info.className || info.languageSection) {
+        throw new BadRequestException(
+          'La classe et la section ne concernent que les élèves.',
+        );
+      }
+      return;
+    }
+    if (!info.className) {
+      throw new BadRequestException('La classe est obligatoire pour un élève.');
+    }
+    if (info.className.length > 50) {
+      throw new BadRequestException(
+        'La classe ne doit pas dépasser 50 caractères.',
+      );
+    }
+    if (
+      !info.languageSection ||
+      !Object.values(LanguageSection).includes(info.languageSection)
+    ) {
+      throw new BadRequestException(
+        'La section d’un élève doit être francophone ou anglophone.',
+      );
     }
   }
 
@@ -675,6 +724,8 @@ export class UsersService {
       lastName: user.lastName,
       avatarUrl: user.avatarUrl,
       status: user.status,
+      className: user.className ?? null,
+      languageSection: user.languageSection ?? null,
       school: user.school
         ? { id: user.school.id, name: user.school.name }
         : null,

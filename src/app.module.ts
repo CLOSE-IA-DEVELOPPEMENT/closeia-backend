@@ -22,11 +22,16 @@ import { ConversationsModule } from './modules/conversations/conversations.modul
 import { ReferencesModule } from './modules/references/references.module';
 import { EquipmentsModule } from './modules/equipments/equipments.module';
 import { AuditModule } from './modules/audit/audit.module';
+import { SearchModule } from './modules/search/search.module';
 
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true, validate: validateEnv }),
-    ThrottlerModule.forRoot([{ ttl: 60_000, limit: 100 }]),
+    // Limite par minute et par adresse IP. Derrière le gateway, tous les téléphones partagent la même
+    // adresse : 100 était trop bas, surtout pendant une synchronisation hors ligne (THROTTLE_LIMIT pour la changer).
+    ThrottlerModule.forRoot([
+      { ttl: 60_000, limit: Number(process.env.THROTTLE_LIMIT) || 600 },
+    ]),
     TypeOrmModule.forRootAsync({
       inject: [ConfigService],
       useFactory: (config: ConfigService) => ({
@@ -45,6 +50,7 @@ import { AuditModule } from './modules/audit/audit.module';
     ConversationsModule,
     ReferencesModule,
     EquipmentsModule,
+    SearchModule,
     AuditModule,
     AuthModule,
     HealthModule,

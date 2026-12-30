@@ -76,7 +76,15 @@ it does not display placeholder document, conversation, or activity metrics.
 - Audited routes are listed in `src/modules/audit/audit.catalog.ts`; add new sensitive routes
   there. Only the names of submitted fields are stored, never their values.
 - Requests rejected before reaching a controller (missing permission, rate limit) are not logged.
-- Run `npm run migration:run` to create the `audit_logs` table before deploying.
+- Run `npm run migration:run` before deploying: it creates the `audit_logs` table and its
+  signature columns. Without them, entries cannot be written.
+- Non-repudiation: PostgreSQL refuses to update, delete, or truncate `audit_logs`. When
+  `AUDIT_SECRET` (at least 32 characters) is set, each entry also carries an HMAC-SHA256
+  signature that includes the previous entry's. Without it, entries are stored unsigned.
+- Keep `AUDIT_SECRET` out of the database and never change it: existing entries would be
+  reported as altered. Generate it once with `openssl rand -hex 32`.
+- `GET /api/audit/integrity` (platform administrators) checks the whole chain and returns the
+  first suspicious entry. It cannot detect the removal of the most recent entries.
 
 ## AR assistance
 

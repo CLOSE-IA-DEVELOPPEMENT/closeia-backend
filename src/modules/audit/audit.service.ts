@@ -1,14 +1,33 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { BadRequestException, ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Brackets, Repository } from 'typeorm';
+import { Brackets, IsNull, MoreThan, Not, Repository } from 'typeorm';
 import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { RoleCode } from '../roles/roles.constants';
 import { School } from '../schools/entities/school.entity';
 import { User } from '../users/entities/user.entity';
+import { signAuditLog } from './audit-signature';
 import type { QueryAuditDto } from './dto/query-audit.dto';
 import { AuditLog, type AuditOutcome } from './entities/audit-log.entity';
 
-export type AuditEntry = Omit<AuditLog, 'id' | 'createdAt'>;
+export type AuditEntry = Omit<
+  AuditLog,
+  'id' | 'createdAt' | 'sequence' | 'previousHash' | 'hash'
+>;
+
+export interface AuditIntegrity {
+  /** DISABLED : AUDIT_SECRET n'est pas configurée sur le serveur. */
+  status: 'INTACT' | 'ALTERED' | 'DISABLED';
+  /** Traces signées vérifiées avec succès. */
+  checked: number;
+  /** Traces enregistrées sans signature. */
+  unsigned: number;
+  /** Première trace suspecte. */
+  brokenAt: { id: string; createdAt: Date } | null;
+}
+
+const VERIFY_BATCH = 1000;
 
 interface AuditRow {
   id: string;
@@ -33,11 +52,18 @@ interface AuditRow {
 @Injectable()
 export class AuditService {
   private readonly logger = new Logger(AuditService.name);
+  private readonly secret?: string;
 
   constructor(
     @InjectRepository(AuditLog) private readonly logs: Repository<AuditLog>,
     @InjectRepository(User) private readonly users: Repository<User>,
-  ) {}
+    config: ConfigService,
+  ) {
+    this.secret = config.get<string>('AUDIT_SECRET');
+    if (!this.secret) {
+      this.logger.warn("AUDIT_SECRET absente : le journal d'audit n'est pas signé.");
+    }
+  }
 
   /** N'échoue jamais : une panne du journal ne doit pas bloquer l'action de l'utilisateur. */
   async record(entry: AuditEntry): Promise<void> {
@@ -52,13 +78,76 @@ export class AuditService {
         complete.actorId = user?.id ?? null;
         complete.schoolId = user?.schoolId ?? null;
       }
-      await this.logs.insert(complete);
+      if (this.secret) await this.insertSigned(complete, this.secret);
+      else await this.logs.insert(complete);
     } catch (error) {
       this.logger.error(
         `Écriture du journal impossible (${entry.action})`,
         error instanceof Error ? error.stack : String(error),
       );
     }
+  }
+
+  /**
+   * Relit toute la chaîne de signatures. Elle mélange les établissements,
+   * d'où l'accès réservé à l'administrateur plateforme.
+   */
+  async verifyIntegrity(actor: AuthenticatedUser): Promise<AuditIntegrity> {
+    if (!actor.roles.includes(RoleCode.PlatformAdmin)) {
+      throw new ForbiddenException(
+        'Seul un administrateur plateforme peut vérifier le journal.',
+      );
+    }
+    const unsigned = await this.logs.count({ where: { sequence: IsNull() } });
+    if (!this.secret) return { status: 'DISABLED', checked: 0, unsigned, brokenAt: null };
+
+    let checked = 0;
+    let previousHash: string | null = null;
+    for (;;) {
+      const batch: AuditLog[] = await this.logs.find({
+        where: { sequence: MoreThan(checked) },
+        order: { sequence: 'ASC' },
+        take: VERIFY_BATCH,
+      });
+      for (const log of batch) {
+        if (
+          log.sequence !== checked + 1 ||
+          log.previousHash !== previousHash ||
+          log.hash !== signAuditLog(log, this.secret)
+        ) {
+          return {
+            status: 'ALTERED',
+            checked,
+            unsigned,
+            brokenAt: { id: log.id, createdAt: log.createdAt },
+          };
+        }
+        checked += 1;
+        previousHash = log.hash;
+      }
+      if (batch.length < VERIFY_BATCH) {
+        return { status: 'INTACT', checked, unsigned, brokenAt: null };
+      }
+    }
+  }
+
+  private async insertSigned(entry: AuditEntry, secret: string): Promise<void> {
+    await this.logs.manager.transaction(async (manager) => {
+      // Une écriture à la fois : deux traces ne doivent pas suivre la même.
+      await manager.query(`SELECT pg_advisory_xact_lock(hashtext('audit_logs'))`);
+      const last = await manager.findOne(AuditLog, {
+        where: { sequence: Not(IsNull()) },
+        order: { sequence: 'DESC' },
+      });
+      const log = {
+        ...entry,
+        id: randomUUID(),
+        createdAt: new Date(),
+        sequence: (last?.sequence ?? 0) + 1,
+        previousHash: last?.hash ?? null,
+      };
+      await manager.insert(AuditLog, { ...log, hash: signAuditLog(log, secret) });
+    });
   }
 
   async findAll(actor: AuthenticatedUser, options: QueryAuditDto) {

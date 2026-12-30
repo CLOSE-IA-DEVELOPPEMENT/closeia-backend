@@ -30,4 +30,4 @@ export class SecureSupabase1793131038721 implements MigrationInterface {
             await queryRunner.query(`ALTER TABLE "${table}" DISABLE ROW LEVEL SECURITY`);
         }
     }
-}
+}
