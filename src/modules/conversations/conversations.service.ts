@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   Logger,
   NotFoundException,
@@ -37,6 +38,7 @@ const NOT_HANDLED = {
   reportReply: null,
   reportHandledAt: null,
   reportHandledBy: null,
+  reportHiddenAt: null,
 } as const;
 
 type PageOptions = { limit?: number; cursor?: string };
@@ -288,6 +290,7 @@ export class ConversationsService {
       .where('conversation.userId = :userId', { userId: actor.id })
       .andWhere('message.role = :role', { role: 'assistant' })
       .andWhere('message.reportedAt IS NOT NULL')
+      .andWhere('message.reportHiddenAt IS NULL')
       .orderBy('message.reportedAt', 'DESC')
       .addOrderBy('message.id', 'DESC')
       .limit(MAX_PAGE_SIZE)
@@ -331,6 +334,18 @@ export class ConversationsService {
     }
   }
 
+  /** L'administration garde le signalement : seule la liste de l'étudiant change. */
+  async hideOwnReport(messageId: string, actor: AuthenticatedUser): Promise<void> {
+    const message = await this.requireAssistantMessage(messageId, actor.id);
+    if (!message.reportedAt) throw new NotFoundException('Signalement introuvable.');
+    if (!message.reportHandledAt) {
+      throw new ConflictException(
+        'Ce signalement n’a pas encore été traité par l’administration.',
+      );
+    }
+    await this.messages.update({ id: message.id }, { reportHiddenAt: new Date() });
+  }
+
   async handleReport(
     messageId: string,
     actor: AuthenticatedUser,
@@ -341,6 +356,8 @@ export class ConversationsService {
       reportReply: dto.reply,
       reportHandledAt: new Date(),
       reportHandledBy: actor.id,
+      // Une nouvelle réponse réapparaît chez l'étudiant.
+      reportHiddenAt: null,
     });
   }
 
@@ -367,6 +384,7 @@ export class ConversationsService {
         | 'reportReply'
         | 'reportHandledAt'
         | 'reportHandledBy'
+        | 'reportHiddenAt'
       >
     >,
   ): Promise<void> {
@@ -1050,6 +1068,7 @@ export class ConversationsService {
             reportedAt: message.reportedAt,
             reply: message.reportReply,
             handledAt: message.reportHandledAt,
+            hidden: message.reportHiddenAt !== null,
           }
         : null,
     };

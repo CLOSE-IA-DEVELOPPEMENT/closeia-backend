@@ -65,4 +65,14 @@ export class MessagesController {
   ): Promise<void> {
     await this.conversations.report(id, actor, dto);
   }
+
+  /** Retire un signalement traité de la liste de l'étudiant. */
+  @Delete(':id/report')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async hideReport(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() actor: AuthenticatedUser,
+  ): Promise<void> {
+    await this.conversations.hideOwnReport(id, actor);
+  }
 }
