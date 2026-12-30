@@ -1,5 +1,5 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
-import type { DataSource, Repository } from 'typeorm';
+import { DataSource, SelectQueryBuilder, type Repository } from 'typeorm';
 import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { RagService } from '../../rag/rag.service';
 import { SpacesService } from '../spaces/spaces.service';
@@ -33,6 +33,8 @@ describe('ConversationsService reported messages', () => {
     userFirstName: 'Awa',
     userLastName: 'Diallo',
     schoolName: 'Institut Exemple',
+    reportReason: 'bad_source',
+    reportComment: 'Mauvaise page citée',
     question: 'Quelle est la date de l’examen ?',
   };
 
@@ -54,8 +56,8 @@ describe('ConversationsService reported messages', () => {
       }),
       orderBy: jest.fn().mockReturnThis(),
       addOrderBy: jest.fn().mockReturnThis(),
-      skip: jest.fn().mockReturnThis(),
-      take: jest.fn().mockReturnThis(),
+      offset: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockReturnThis(),
       getRawMany: jest.fn().mockResolvedValue([rawReport]),
     };
     const questionQuery = {
@@ -102,6 +104,8 @@ describe('ConversationsService reported messages', () => {
       answeredAt: rawReport.answeredAt,
       modelProvider: 'google',
       modelName: 'gemini-3.8-flash',
+      reason: 'bad_source',
+      comment: 'Mauvaise page citée',
       conversation: {
         id: rawReport.conversationId,
         title: rawReport.conversationTitle,
@@ -124,10 +128,52 @@ describe('ConversationsService reported messages', () => {
       'user.schoolId = :actorSchoolId',
       { actorSchoolId: schoolId },
     );
-    expect(reportQuery.skip).toHaveBeenCalledWith(10);
+    expect(reportQuery.offset).toHaveBeenCalledWith(10);
+    expect(reportQuery.limit).toHaveBeenCalledWith(10);
     expect(questionQuery.andWhere).toHaveBeenCalledWith(
       'question.createdAt < message.createdAt',
     );
+  });
+
+  it('limits the generated SQL to the requested page', async () => {
+    // Vraie requête TypeORM, sans connexion : un constructeur simulé ne verrait pas une limite ignorée.
+    const dataSource = new DataSource({
+      type: 'postgres',
+      entities: [__dirname + '/../../**/*.entity.ts'],
+    });
+    await (
+      dataSource as unknown as { buildMetadatas(): Promise<void> }
+    ).buildMetadatas();
+    let sql = '';
+    const count = jest
+      .spyOn(SelectQueryBuilder.prototype, 'getCount')
+      .mockResolvedValue(45);
+    const rows = jest
+      .spyOn(SelectQueryBuilder.prototype, 'getRawMany')
+      .mockImplementation(function (this: SelectQueryBuilder<object>) {
+        sql = this.getQuery();
+        return Promise.resolve([]);
+      });
+
+    try {
+      const service = new ConversationsService(
+        {} as Repository<Conversation>,
+        dataSource.getRepository(ConversationMessage),
+        dataSource,
+        {} as SpacesService,
+        {} as RagService,
+      );
+      const result = await service.listReportedMessages(actor, {
+        page: 2,
+        limit: 20,
+      });
+
+      expect(sql).toMatch(/LIMIT 20 OFFSET 20$/);
+      expect(result.meta.totalPages).toBe(3);
+    } finally {
+      count.mockRestore();
+      rows.mockRestore();
+    }
   });
 
   it('rejects an invalid date range before querying reports', async () => {
