@@ -4,6 +4,7 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Body,
   Param,
   ParseUUIDPipe,
   Post,
@@ -15,6 +16,7 @@ import {
 } from '../../common/decorators/current-user.decorator';
 import { Permissions } from '../../common/decorators/permissions.decorator';
 import { MessagePageQueryDto } from './dto/message-page-query.dto';
+import { ReportMessageDto } from './dto/report-message.dto';
 import { ConversationsService } from './conversations.service';
 
 @Controller('messages')
@@ -53,7 +55,8 @@ export class MessagesController {
   async report(
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() actor: AuthenticatedUser,
+    @Body() dto?: ReportMessageDto,
   ): Promise<void> {
-    await this.conversations.report(id, actor);
+    await this.conversations.report(id, actor, dto);
   }
 }

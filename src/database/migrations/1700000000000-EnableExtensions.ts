@@ -12,4 +12,4 @@ export class EnableExtensions1700000000000 implements MigrationInterface {
   public async down(): Promise<void> {
     // Les extensions sont conservées volontairement.
   }
-}
+}

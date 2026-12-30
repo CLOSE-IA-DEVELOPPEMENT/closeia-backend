@@ -60,4 +60,4 @@ export class SessionsService {
       this.logger.warn(`Nettoyage des sessions impossible : ${err instanceof Error ? err.message : err}`);
     }
   }
-}
+}

@@ -24,4 +24,4 @@ import { StorageService } from './storage.service';
   ],
   exports: ['S3_CLIENT', StorageService],
 })
-export class StorageModule {}
+export class StorageModule {}

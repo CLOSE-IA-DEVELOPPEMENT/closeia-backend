@@ -64,4 +64,4 @@ export class StorageService {
   async delete(key: string): Promise<void> {
     await this.s3Client.send(new DeleteObjectCommand({ Bucket: this.bucketName, Key: key }));
   }
-}
+}

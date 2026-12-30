@@ -177,6 +177,56 @@ export class RagService {
     }
   }
 
+  // Recherche de passages (sans génération de réponse). Les identifiants d'espaces et de sources
+  // sont ceux que l'utilisateur a le droit de lire : le RAG ne cherche que dedans.
+  async search(params: {
+    query: string;
+    spaceIds: string[];
+    sourceIds: string[];
+    limit: number;
+  }): Promise<
+    {
+      chunk_id: number;
+      source_id: string;
+      space_id: string;
+      version: number;
+      title: string | null;
+      page: number | null;
+      text: string;
+      score: number;
+    }[]
+  > {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (this.ragApiKey) headers['X-RAG-API-Key'] = this.ragApiKey;
+    let response: Response;
+    try {
+      response = await fetch(`${this.ragUrl}/v1/rag/search`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          query: params.query,
+          space_ids: params.spaceIds,
+          source_ids: params.sourceIds,
+          limit: params.limit,
+        }),
+        signal: AbortSignal.timeout(20_000),
+      });
+    } catch (error) {
+      this.logger.warn(
+        `Recherche RAG impossible: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      throw new ServiceUnavailableException('Le service de recherche est indisponible.');
+    }
+    if (!response.ok) {
+      this.logger.warn(`Recherche RAG refusée (${response.status}).`);
+      throw new ServiceUnavailableException('Le service de recherche est indisponible.');
+    }
+    const data: unknown = await response.json();
+    return Array.isArray(data) ? (data as Awaited<ReturnType<RagService['search']>>) : [];
+  }
+
   async ingest(params: {
     spaceId: string;
     sourceId: string;

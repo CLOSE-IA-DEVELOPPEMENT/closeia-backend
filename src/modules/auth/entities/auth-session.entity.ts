@@ -47,4 +47,4 @@ export class AuthSession {
 
   @CreateDateColumn({ type: 'timestamptz' }) 
   createdAt!: Date;
-}
+}

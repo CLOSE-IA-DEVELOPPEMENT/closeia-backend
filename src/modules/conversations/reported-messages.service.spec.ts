@@ -157,7 +157,7 @@ describe('ConversationsService reported messages', () => {
         role: 'assistant',
         reportedAt: expect.anything(),
       }),
-      { reportedAt: null },
+      { reportedAt: null, reportReason: null, reportComment: null },
     );
   });
 

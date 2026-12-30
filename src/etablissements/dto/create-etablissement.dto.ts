@@ -77,4 +77,4 @@ export class CreateEtablissementDto {
   @IsOptional()
   @IsBoolean()
   actif?: boolean;
-}
+}

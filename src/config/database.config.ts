@@ -23,4 +23,4 @@ export const connectionFromEnv = (
     synchronize: false, // On utilise les migrations, pas la synchro auto
     autoLoadEntities: true,
   };
-};
+};

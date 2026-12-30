@@ -140,4 +140,4 @@ export class GoogleVerifierService {
     this.logger.error(`Échange du code : réponse inattendue (HTTP ${e.response?.status}) : ${e.message}`);
     return new InternalServerErrorException('Erreur lors de la connexion Google.');
   }
-}
+}

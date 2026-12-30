@@ -36,4 +36,4 @@ async function bootstrap() {
   app.get(EurekaRegistrationService).start();
   new Logger('Bootstrap').log(`API : http://localhost:${port}/api  |  Swagger : http://localhost:${port}/api/docs`);
 }
-void bootstrap();
+void bootstrap();
