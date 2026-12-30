@@ -438,8 +438,9 @@ export class ConversationsService {
       )
       .orderBy('message.reportedAt', 'DESC')
       .addOrderBy('message.id', 'DESC')
-      .skip((page - 1) * limit)
-      .take(limit)
+      // Avec getRawMany et des jointures, TypeORM ignore skip/take : il faut offset/limit.
+      .offset((page - 1) * limit)
+      .limit(limit)
       .getRawMany<{
         id: string;
         answer: string;
