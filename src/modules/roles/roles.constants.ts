@@ -64,6 +64,16 @@ export interface DefaultRoleDefinition {
   documentScopes: readonly DocumentScope[];
 }
 
+/**
+ * Cahier des charges, 4.7 : documents publiés pour son école ou son groupe.
+ * Une source attribuée à des groupes reste réservée à leurs membres, même dans un espace « École ».
+ */
+const SCHOOL_MEMBER_SCOPES: readonly DocumentScope[] = [
+  DocumentScope.School,
+  DocumentScope.AssignedSpaces,
+  DocumentScope.OwnDocuments,
+];
+
 export const DEFAULT_ROLES: DefaultRoleDefinition[] = [
   {
     code: RoleCode.PlatformAdmin,
@@ -111,7 +121,7 @@ export const DEFAULT_ROLES: DefaultRoleDefinition[] = [
       Permission.SpacesRead,
       Permission.ChatUse,
     ],
-    documentScopes: [DocumentScope.AssignedSpaces, DocumentScope.OwnDocuments],
+    documentScopes: SCHOOL_MEMBER_SCOPES,
   },
   {
     code: RoleCode.Student,
@@ -122,7 +132,7 @@ export const DEFAULT_ROLES: DefaultRoleDefinition[] = [
       Permission.SpacesRead,
       Permission.ChatUse,
     ],
-    documentScopes: [DocumentScope.AssignedSpaces, DocumentScope.OwnDocuments],
+    documentScopes: SCHOOL_MEMBER_SCOPES,
   },
   {
     code: RoleCode.Guest,

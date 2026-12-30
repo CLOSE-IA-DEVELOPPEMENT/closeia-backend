@@ -155,7 +155,8 @@ export class SpacesService {
 
   /**
    * Ajoute à chaque espace le nombre de documents que CET utilisateur peut lire
-   * (documentCount) et ceux encore en cours de traitement (processingCount).
+   * (documentCount), ceux encore en cours de traitement (processingCount) et les groupes
+   * qui lui donnent accès à ces documents (tous les groupes pour un gestionnaire).
    */
   private async withDocumentCounts(
     spaces: DocumentSpace[],
@@ -182,6 +183,13 @@ export class SpacesService {
       );
       return {
         ...space,
+        groups: [
+          ...new Map(
+            readable
+              .flatMap((source) => this.visibleGroups(source, manager, groupIds))
+              .map(({ id, name }) => [id, { id, name }] as const),
+          ).values(),
+        ].sort((a, b) => a.name.localeCompare(b.name, 'fr')),
         documentCount: readable.length,
         processingCount: readable.filter(
           (source) =>
@@ -282,9 +290,7 @@ export class SpacesService {
     });
     if (this.canManageSpaces(actor)) return sources;
     const groupIds = new Set(await this.memberGroupIds(actor));
-    return sources.filter((source) =>
-      this.canReadSource(source, space, actor, groupIds),
-    );
+    return this.readableSources(sources, space, actor, groupIds);
   }
 
   async readableChatSources(spaceId: string | null, actor: AuthenticatedUser) {
@@ -348,9 +354,7 @@ export class SpacesService {
     });
     if (this.canManageSpaces(actor)) return versions;
     const groupIds = new Set(await this.memberGroupIds(actor));
-    return versions.filter((source) =>
-      this.canReadSource(source, space, actor, groupIds),
-    );
+    return this.readableSources(versions, space, actor, groupIds);
   }
 
   async upload(
@@ -600,6 +604,32 @@ export class SpacesService {
       if (hasAccessibleSource) return space;
     }
     throw new NotFoundException('Espace introuvable.');
+  }
+
+  /** Sources lisibles, sans le nom des groupes dont l'utilisateur n'est pas membre. */
+  private readableSources(
+    sources: DocumentSource[],
+    space: DocumentSpace,
+    actor: AuthenticatedUser,
+    groupIds: Set<string>,
+  ): DocumentSource[] {
+    return sources
+      .filter((source) => this.canReadSource(source, space, actor, groupIds))
+      .map((source) =>
+        Object.assign(source, {
+          groups: this.visibleGroups(source, false, groupIds),
+        }),
+      );
+  }
+
+  private visibleGroups(
+    source: DocumentSource,
+    manager: boolean,
+    groupIds: Set<string>,
+  ): DocumentGroup[] {
+    return (source.groups ?? []).filter((group) =>
+      manager ? group.isActive : groupIds.has(group.id),
+    );
   }
 
   private canReadSource(

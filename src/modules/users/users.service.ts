@@ -67,6 +67,8 @@ export interface AccountProfileView {
   avatarUrl: string | null;
   roles: { code: string; name: string }[];
   school: { id: string; name: string } | null;
+  /** Groupes actifs dont l'utilisateur est membre. */
+  groups: { id: string; name: string }[];
   status: UserStatus;
   createdAt: Date;
   lastLoginAt: Date | null;
@@ -131,6 +133,7 @@ export class UsersService {
       .leftJoinAndSelect('user.school', 'school')
       .leftJoinAndSelect('user.assignments', 'assignment')
       .leftJoinAndSelect('assignment.role', 'role')
+      .leftJoinAndSelect('user.groups', 'group', 'group.isActive = true')
       .addSelect('user.passwordHash')
       .where('user.id = :id', { id })
       .getOne();
@@ -150,6 +153,9 @@ export class UsersService {
       school: user.school
         ? { id: user.school.id, name: user.school.name }
         : null,
+      groups: (user.groups ?? [])
+        .map(({ id, name }) => ({ id, name }))
+        .sort((a, b) => a.name.localeCompare(b.name, 'fr')),
       status: user.status,
       createdAt: user.createdAt,
       lastLoginAt: user.lastLoginAt,

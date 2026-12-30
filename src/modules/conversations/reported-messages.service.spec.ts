@@ -1,4 +1,4 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { DataSource, SelectQueryBuilder, type Repository } from 'typeorm';
 import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { AiModelsService } from '../ai-models/ai-models.service';
@@ -260,7 +260,34 @@ describe('ConversationsService reported messages', () => {
       reportReply: 'L’examen a lieu en mai.',
       reportHandledAt: expect.any(Date),
       reportHandledBy: actor.id,
+      reportHiddenAt: null,
     });
+  });
+
+  it.each([
+    ['traité', { reportedAt, reportHandledAt: reportedAt }, null],
+    ['en attente', { reportedAt, reportHandledAt: null }, ConflictException],
+    ['jamais signalé', { reportedAt: null, reportHandledAt: null }, NotFoundException],
+  ])('retrait par l’étudiant : %s', async (_label, state, error) => {
+    const { service, messages } = setup();
+    const query: Record<string, jest.Mock> = {};
+    for (const name of ['innerJoinAndSelect', 'where', 'andWhere'])
+      query[name] = jest.fn(() => query);
+    query.getOne = jest.fn().mockResolvedValue({ id: rawReport.id, ...state });
+    messages.createQueryBuilder.mockReturnValue(query as never);
+
+    const result = service.hideOwnReport(rawReport.id, actor);
+
+    if (error) {
+      await expect(result).rejects.toBeInstanceOf(error);
+      expect(messages.update).not.toHaveBeenCalled();
+    } else {
+      await result;
+      expect(messages.update).toHaveBeenCalledWith(
+        { id: rawReport.id },
+        { reportHiddenAt: expect.any(Date) },
+      );
+    }
   });
 
   it('does not handle a report outside the administrator school scope', async () => {

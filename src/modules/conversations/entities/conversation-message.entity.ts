@@ -89,6 +89,10 @@ export class ConversationMessage {
   @Column({ type: 'uuid', nullable: true })
   reportHandledBy!: string | null;
 
+  // Retiré par l'étudiant de « Mes signalements » ; toujours visible par l'administration.
+  @Column({ type: 'timestamptz', nullable: true })
+  reportHiddenAt!: Date | null;
+
   // Identifiant d'une question envoyée par le téléphone (évite un doublon si elle est renvoyée).
   @Column({ type: 'varchar', length: 64, nullable: true })
   clientMessageId!: string | null;
