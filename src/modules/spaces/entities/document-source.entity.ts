@@ -47,6 +47,9 @@ export class DocumentSource {
     inverseJoinColumn: { name: 'groupId', referencedColumnName: 'id' },
   })
   groups!: Relation<DocumentGroup>[];
+  /** Classes et rôles destinataires. Avec les groupes : un seul critère rempli suffit. */
+  @Column({ type: 'jsonb', default: () => "'[]'::jsonb" }) classNames!: string[];
+  @Column({ type: 'jsonb', default: () => "'[]'::jsonb" }) roleCodes!: string[];
   @Column({ type: 'timestamptz', nullable: true }) deletedAt!: Date | null;
 
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;

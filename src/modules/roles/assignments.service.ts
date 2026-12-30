@@ -47,6 +47,7 @@ export class AssignmentsService {
     const qb = this.assignments
       .createQueryBuilder('assignment')
       .innerJoinAndSelect('assignment.user', 'user')
+      .leftJoinAndSelect('user.groups', 'group', 'group.isActive = true')
       .innerJoinAndSelect('assignment.role', 'role')
       .innerJoinAndSelect('assignment.school', 'school')
       .andWhere('role.code != :platformAdmin', {
@@ -113,6 +114,9 @@ export class AssignmentsService {
             firstName: row.user.firstName,
             lastName: row.user.lastName,
             status: row.user.status,
+            groups: (row.user.groups ?? [])
+              .map(({ id, name }) => ({ id, name }))
+              .sort((a, b) => a.name.localeCompare(b.name, 'fr')),
           },
           role: {
             code: row.role.code,

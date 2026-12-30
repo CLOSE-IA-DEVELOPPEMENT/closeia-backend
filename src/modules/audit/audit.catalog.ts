@@ -45,6 +45,7 @@ export const AUDITED_ROUTES: Readonly<Record<string, AuditedRoute>> = {
   'DELETE /groups/:id': { action: 'groups.delete', resourceType: 'group' },
   'POST /groups/:id/members': { action: 'groups.member_add', resourceType: 'group' },
   'POST /groups/:id/members/import': { action: 'groups.member_import', resourceType: 'group' },
+  'PUT /groups/users/:userId': { action: 'groups.user_set', resourceType: 'user', idParam: 'userId' },
   'DELETE /groups/:id/members/:userId': { action: 'groups.member_remove', resourceType: 'group' },
 
   'POST /spaces': { action: 'spaces.create', resourceType: 'space' },

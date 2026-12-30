@@ -24,6 +24,16 @@ export class SpacesController {
     return this.spaces.listSchools(actor);
   }
 
+  /** Classes et rôles proposés comme destinataires d'une source. */
+  @Get('audience')
+  @Permissions('spaces.write')
+  audience(
+    @Query('schoolId', new ParseUUIDPipe({ optional: true })) schoolId: string | undefined,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.spaces.audience(schoolId, actor);
+  }
+
   @Get()
   findAll(@CurrentUser() actor: AuthenticatedUser) {
     return this.spaces.findAll(actor);
