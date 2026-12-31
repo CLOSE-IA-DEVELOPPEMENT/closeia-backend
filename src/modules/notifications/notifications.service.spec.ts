@@ -56,6 +56,7 @@ describe('NotificationsService', () => {
           kind: 'success',
           title: 'Bienvenue',
           message: 'Compte créé',
+          link: null,
           createdAt,
           read: false,
         },

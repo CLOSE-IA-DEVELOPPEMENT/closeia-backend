@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import ExcelJS from 'exceljs';
 import { IsNull, Repository } from 'typeorm';
 import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
+import { ConversationMessage } from '../conversations/entities/conversation-message.entity';
 import { RoleCode } from '../roles/roles.constants';
 import { School } from '../schools/entities/school.entity';
 import { DocumentSource, SourceStatus } from '../spaces/entities/document-source.entity';
@@ -27,7 +28,22 @@ type RawSourceIssue = {
   spaceName: string;
   title: string;
   updatedAt: Date;
+  detail: string | null;
 };
+type RawAiStats = Record<
+  | 'answers'
+  | 'insufficient'
+  | 'averageMs'
+  | 'inputTokens'
+  | 'outputTokens'
+  | 'modelErrors'
+  | 'reports'
+  | 'pendingReports',
+  string | null
+>;
+
+/** Période des chiffres de l'assistant. */
+const AI_STATS_DAYS = 30;
 
 export interface DashboardSummary {
   generatedAt: string;
@@ -65,7 +81,23 @@ export interface DashboardSummary {
       spaceName: string;
       title: string;
       updatedAt: string;
+      detail: string | null;
     }[];
+  };
+  ai: {
+    days: number;
+    questions: number;
+    /** Questions restées sans réponse, faute de document. */
+    insufficient: number;
+    insufficientRate: number;
+    averageMs: number | null;
+    inputTokens: number;
+    outputTokens: number;
+    /** Erreurs du modèle confirmées par un administrateur. */
+    modelErrors: number;
+    reports: number;
+    /** Tous les signalements à traiter, sans limite de période. */
+    pendingReports: number;
   };
 }
 
@@ -76,6 +108,8 @@ export class DashboardService {
     @InjectRepository(School) private readonly schools: Repository<School>,
     @InjectRepository(DocumentSpace) private readonly spaces: Repository<DocumentSpace>,
     @InjectRepository(DocumentSource) private readonly sources: Repository<DocumentSource>,
+    @InjectRepository(ConversationMessage)
+    private readonly messages: Repository<ConversationMessage>,
   ) {}
 
   async getSummary(actor: AuthenticatedUser, now = new Date()): Promise<DashboardSummary> {
@@ -138,6 +172,7 @@ export class DashboardService {
       .addSelect('space.name', 'spaceName')
       .addSelect('source.title', 'title')
       .addSelect('source.updatedAt', 'updatedAt')
+      .addSelect('source.statusDetail', 'detail')
       .where('source.isCurrent = :isCurrent', { isCurrent: true })
       .andWhere('source.deletedAt IS NULL')
       .andWhere('space.deletedAt IS NULL')
@@ -145,7 +180,39 @@ export class DashboardService {
       .orderBy('source.updatedAt', 'DESC')
       .limit(5);
 
+    const recent = 'message.createdAt >= :since';
+    const aiStatsQuery = this.messages
+      .createQueryBuilder('message')
+      .innerJoin('message.conversation', 'conversation')
+      .innerJoin(User, 'user', 'user.id = conversation.userId')
+      .select(`COUNT(*) FILTER (WHERE ${recent})`, 'answers')
+      .addSelect(
+        `COUNT(*) FILTER (WHERE ${recent} AND message.status = 'insufficient')`,
+        'insufficient',
+      )
+      .addSelect(
+        `AVG(message.responseMs) FILTER (WHERE ${recent} AND message.status = 'done')`,
+        'averageMs',
+      )
+      .addSelect(`SUM(message.inputTokens) FILTER (WHERE ${recent})`, 'inputTokens')
+      .addSelect(`SUM(message.outputTokens) FILTER (WHERE ${recent})`, 'outputTokens')
+      .addSelect(
+        `COUNT(*) FILTER (WHERE ${recent} AND message.reportCause = 'model')`,
+        'modelErrors',
+      )
+      .addSelect(
+        `COUNT(*) FILTER (WHERE ${recent} AND message.reportedAt IS NOT NULL)`,
+        'reports',
+      )
+      .addSelect(
+        'COUNT(*) FILTER (WHERE message.reportedAt IS NOT NULL AND message.reportHandledAt IS NULL)',
+        'pendingReports',
+      )
+      .where('message.role = :role', { role: 'assistant' })
+      .setParameter('since', new Date(now.getTime() - AI_STATS_DAYS * 86_400_000));
+
     if (schoolId) {
+      aiStatsQuery.andWhere('user.schoolId = :schoolId', { schoolId });
       usersByStatusQuery.where('user.schoolId = :schoolId', { schoolId });
       registrationsQuery.andWhere('user.schoolId = :schoolId', { schoolId });
       schoolsByStatusQuery.where('school.id = :schoolId', { schoolId });
@@ -154,7 +221,7 @@ export class DashboardService {
       recentErrorsQuery.andWhere('space.schoolId = :schoolId', { schoolId });
     }
 
-    const [userRows, registrationRows, schoolRows, recentRows, spaceCount, sourceRows, recentErrorRows] = await Promise.all([
+    const [userRows, registrationRows, schoolRows, recentRows, spaceCount, sourceRows, recentErrorRows, aiRow] = await Promise.all([
       usersByStatusQuery.getRawMany<RawCount>(),
       registrationsQuery
         .groupBy("TO_CHAR(DATE_TRUNC('month', user.createdAt), 'YYYY-MM')")
@@ -167,6 +234,7 @@ export class DashboardService {
       }),
       sourceCountsQuery.getRawMany<RawSourceCount>(),
       recentErrorsQuery.getRawMany<RawSourceIssue>(),
+      aiStatsQuery.getRawOne<RawAiStats>(),
     ]);
 
     const userCounts = { total: 0, active: 0, invited: 0, suspended: 0 };
@@ -212,6 +280,9 @@ export class DashboardService {
       if (row.status === SourceStatus.ERROR) sourceCounts.error = count;
     }
 
+    const aiNumber = (key: keyof RawAiStats) => Number(aiRow?.[key] ?? 0);
+    const questions = aiNumber('answers');
+
     return {
       generatedAt: now.toISOString(),
       scope: isPlatformAdmin ? 'platform' : 'school',
@@ -236,7 +307,20 @@ export class DashboardService {
           spaceName: source.spaceName,
           title: source.title,
           updatedAt: new Date(source.updatedAt).toISOString(),
+          detail: source.detail ?? null,
         })),
+      },
+      ai: {
+        days: AI_STATS_DAYS,
+        questions,
+        insufficient: aiNumber('insufficient'),
+        insufficientRate: questions ? aiNumber('insufficient') / questions : 0,
+        averageMs: aiRow?.averageMs == null ? null : Math.round(Number(aiRow.averageMs)),
+        inputTokens: aiNumber('inputTokens'),
+        outputTokens: aiNumber('outputTokens'),
+        modelErrors: aiNumber('modelErrors'),
+        reports: aiNumber('reports'),
+        pendingReports: aiNumber('pendingReports'),
       },
     };
   }
@@ -285,6 +369,27 @@ export class DashboardService {
       { label: 'En erreur', value: summary.sources.error },
     ]);
 
+    const assistant = workbook.addWorksheet('Assistant');
+    assistant.columns = [
+      { header: 'Indicateur', key: 'label', width: 44 },
+      { header: 'Valeur', key: 'value', width: 22 },
+    ];
+    assistant.addRows([
+      { label: 'Période (jours)', value: summary.ai.days },
+      { label: 'Questions posées', value: summary.ai.questions },
+      { label: 'Questions sans réponse', value: summary.ai.insufficient },
+      { label: 'Taux sans réponse (%)', value: Math.round(summary.ai.insufficientRate * 1000) / 10 },
+      {
+        label: 'Temps de réponse moyen (secondes)',
+        value: summary.ai.averageMs === null ? 'Non mesuré' : summary.ai.averageMs / 1000,
+      },
+      { label: 'Tokens lus par le modèle', value: summary.ai.inputTokens },
+      { label: 'Tokens écrits par le modèle', value: summary.ai.outputTokens },
+      { label: 'Signalements', value: summary.ai.reports },
+      { label: 'Erreurs du modèle confirmées', value: summary.ai.modelErrors },
+      { label: 'Signalements à traiter', value: summary.ai.pendingReports },
+    ]);
+
     const schools = workbook.addWorksheet('Établissements');
     schools.columns = [
       { header: 'Nom', key: 'name', width: 32 },
@@ -303,7 +408,7 @@ export class DashboardService {
       })),
     );
 
-    for (const worksheet of [overview, registrations, sources, schools]) {
+    for (const worksheet of [overview, registrations, sources, assistant, schools]) {
       worksheet.getRow(1).font = { bold: true, color: { argb: 'FF303B4B' } };
       worksheet.getRow(1).fill = {
         type: 'pattern',

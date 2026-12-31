@@ -34,6 +34,10 @@ export class AuthSession {
   @Column({ type: 'varchar', length: 64, nullable: true }) 
   ip!: string | null;
 
+  /** École choisie quand la personne travaille dans plusieurs ; sinon celle de son compte. */
+  @Column({ type: 'uuid', nullable: true })
+  activeSchoolId!: string | null;
+
   @Index()
   @Column({ type: 'timestamptz' })
   expiresAt!: Date;
@@ -47,4 +51,4 @@ export class AuthSession {
 
   @CreateDateColumn({ type: 'timestamptz' }) 
   createdAt!: Date;
-}
+}

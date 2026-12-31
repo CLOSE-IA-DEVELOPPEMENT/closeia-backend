@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { DataSource, SelectQueryBuilder, type Repository } from 'typeorm';
 import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
+import { NotificationsService } from '../notifications/notifications.service';
 import { AiModelsService } from '../ai-models/ai-models.service';
 import { RagService } from '../../rag/rag.service';
 import { SpacesService } from '../spaces/spaces.service';
@@ -100,6 +101,7 @@ describe('ConversationsService reported messages', () => {
       {} as SpacesService,
       {} as RagService,
       {} as AiModelsService,
+      {} as NotificationsService,
     );
     return { service, reportQuery, questionQuery, countQuery, messages };
   }
@@ -197,6 +199,7 @@ describe('ConversationsService reported messages', () => {
         {} as SpacesService,
         {} as RagService,
         {} as AiModelsService,
+        {} as NotificationsService,
       );
       const result = await service.listReportedMessages(actor, {
         page: 2,

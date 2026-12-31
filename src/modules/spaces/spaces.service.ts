@@ -29,8 +29,12 @@ import {
   SourceStatus,
 } from './entities/document-source.entity';
 import { DocumentSpace, SpacePrivacy } from './entities/document-space.entity';
-import { RagService } from '../../rag/rag.service';
+import { AntivirusService } from '../../antivirus/antivirus.service';
+import { RagService, type RagIngestResult } from '../../rag/rag.service';
+import { NotificationsService } from '../notifications/notifications.service';
 
+/** Au-delà, un traitement encore « en cours » a été interrompu (redémarrage du serveur). */
+const STUCK_AFTER_MS = 5 * 60_000;
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const ACCEPTED_TYPES = new Set([
   'application/pdf',
@@ -67,6 +71,8 @@ export class SpacesService {
     private readonly storage: StorageService,
     private readonly dataSource: DataSource,
     private readonly rag: RagService,
+    private readonly antivirus: AntivirusService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   async listSchools(actor: AuthenticatedUser) {
@@ -335,9 +341,11 @@ export class SpacesService {
     const space = await this.findScoped(spaceId, actor);
     this.validateFile(file);
     const audience = await this.sourceAudience(dto, space);
+    await this.antivirus.assertClean(file.buffer);
     const sourceKey = randomUUID();
     const storageKey = `document-sources/${spaceId}/${sourceKey}/v1`;
     await this.storage.upload(storageKey, file.buffer, file.mimetype);
+    let stored: DocumentSource;
     try {
       const source = this.sources.create({
         sourceKey,
@@ -357,19 +365,14 @@ export class SpacesService {
         ...audience,
       });
       const saved = await this.sources.save(source);
-      const indexed = await this.rag.ingest({
-        spaceId,
-        sourceId: saved.sourceKey,
-        version: saved.version,
-        title: saved.title,
-        file,
-      });
-      saved.status = indexed ? SourceStatus.AVAILABLE : SourceStatus.ERROR;
-      return await this.sources.save(saved);
+      this.applyIngest(saved, await this.index(saved, file));
+      stored = await this.sources.save(saved);
     } catch (error) {
       await this.storage.delete(storageKey);
       throw error;
     }
+    await this.alertIfFailed(stored, space);
+    return stored;
   }
 
   async replace(
@@ -387,10 +390,12 @@ export class SpacesService {
     });
     if (!current) throw new NotFoundException('Source introuvable.');
     const audience = await this.sourceAudience(dto, space, current);
+    await this.antivirus.assertClean(file.buffer);
     const storageKey = `document-sources/${spaceId}/${current.sourceKey}/upload-${randomUUID()}`;
     await this.storage.upload(storageKey, file.buffer, file.mimetype);
+    let stored: DocumentSource;
     try {
-      return await this.dataSource.transaction(async (manager) => {
+      stored = await this.dataSource.transaction(async (manager) => {
         const sourceRepo = manager.getRepository(DocumentSource);
         const locked = await sourceRepo.findOne({
           where: { id: sourceId, isCurrent: true, deletedAt: IsNull() },
@@ -424,20 +429,94 @@ export class SpacesService {
         locked.isCurrent = false;
         await sourceRepo.save(locked);
         const saved = await sourceRepo.save(next);
-        const indexed = await this.rag.ingest({
-          spaceId,
-          sourceId: saved.sourceKey,
-          version: saved.version,
-          title: saved.title,
-          file,
-        });
-        saved.status = indexed ? SourceStatus.AVAILABLE : SourceStatus.ERROR;
+        this.applyIngest(saved, await this.index(saved, file));
         return sourceRepo.save(saved);
       });
     } catch (error) {
       await this.storage.delete(storageKey);
       throw error;
     }
+    await this.alertIfFailed(stored, space);
+    return stored;
+  }
+
+  /** Relance l'indexation d'un document en erreur, à partir du fichier déjà enregistré. */
+  async retrySource(
+    spaceId: string,
+    sourceId: string,
+    actor: AuthenticatedUser,
+  ): Promise<DocumentSource> {
+    await this.findScoped(spaceId, actor);
+    const where = { id: sourceId, spaceId, isCurrent: true, deletedAt: IsNull() };
+    const source = await this.sources.findOne({ where, relations: { groups: true } });
+    if (!source) throw new NotFoundException('Source introuvable.');
+    // Réservation en une seule requête : un double clic ne lance pas deux traitements.
+    const claimed = await this.sources
+      .createQueryBuilder()
+      .update()
+      .set({ status: SourceStatus.PROCESSING, statusDetail: null })
+      .where('id = :sourceId AND "isCurrent" = true AND "deletedAt" IS NULL', { sourceId })
+      .andWhere(
+        '(status = :error OR (status IN (:...running) AND "updatedAt" < :stuckBefore))',
+        {
+          error: SourceStatus.ERROR,
+          running: [SourceStatus.PENDING, SourceStatus.PROCESSING],
+          stuckBefore: new Date(Date.now() - STUCK_AFTER_MS),
+        },
+      )
+      .execute();
+    if (!claimed.affected) {
+      throw new ConflictException(
+        'Ce document est déjà disponible ou en cours de traitement.',
+      );
+    }
+    let result: RagIngestResult;
+    try {
+      result = await this.index(source, {
+        buffer: await this.storage.download(source.storageKey),
+        mimetype: source.mimeType,
+        originalname: source.originalName,
+      });
+    } catch {
+      result = {
+        indexed: false,
+        reason: 'Le fichier enregistré n’a pas pu être relu. Réessayez, ou remplacez le fichier.',
+      };
+    }
+    this.applyIngest(source, result);
+    await this.sources.update(
+      { id: source.id },
+      { status: source.status, statusDetail: source.statusDetail },
+    );
+    return source;
+  }
+
+  private index(
+    source: DocumentSource,
+    file: Pick<Express.Multer.File, 'buffer' | 'mimetype' | 'originalname'>,
+  ): Promise<RagIngestResult> {
+    return this.rag.ingest({
+      spaceId: source.spaceId,
+      sourceId: source.sourceKey,
+      version: source.version,
+      title: source.title,
+      file,
+    });
+  }
+
+  private applyIngest(source: DocumentSource, result: RagIngestResult): void {
+    source.status = result.indexed ? SourceStatus.AVAILABLE : SourceStatus.ERROR;
+    source.statusDetail = result.indexed ? null : result.reason;
+  }
+
+  private async alertIfFailed(source: DocumentSource, space: DocumentSpace): Promise<void> {
+    if (source.status !== SourceStatus.ERROR) return;
+    await this.notifications.notifyAdmins(space.schoolId, {
+      kind: 'danger',
+      title: 'Document en erreur',
+      message: `« ${source.title} » (espace ${space.name}) n’a pas pu être indexé. ${source.statusDetail ?? ''}`.trim(),
+      link: `/spaces?space=${space.id}`,
+    });
   }
 
   async updateSource(

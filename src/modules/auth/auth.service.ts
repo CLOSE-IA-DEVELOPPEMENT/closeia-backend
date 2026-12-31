@@ -28,6 +28,7 @@ import { GoogleCodeLoginDto } from './dto/google-code-login.dto';
 import { PasswordLoginDto } from './dto/password-login.dto';
 import { ChangeAccountPasswordDto } from './dto/change-account-password.dto';
 import { UpdateAccountProfileDto } from './dto/update-account-profile.dto';
+import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
 import {
   ClientKind,
@@ -39,6 +40,8 @@ import {
 import { JWT_ISSUER } from './auth.constants';
 
 const PASSWORD_RESET_AUDIENCE = 'closeia-password-reset';
+/** Un seul e-mail « mot de passe oublié » par compte sur cette durée. */
+const RESET_COOLDOWN_MS = 2 * 60_000;
 
 interface PasswordResetPayload {
   sub: string;
@@ -50,6 +53,7 @@ interface PasswordResetPayload {
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
   private dummyHash?: Promise<string>;
+  private readonly lastResetRequest = new Map<string, number>();
 
   constructor(
     private readonly schools: SchoolsService,
@@ -125,7 +129,7 @@ export class AuthService {
     }
 
     this.assertAccountActive(user);
-    const access = await this.roles.getUserAccess(user.id);
+    const access = await this.roles.getUserAccess(user, { preferAdmin: true });
     if (!access.isAdmin) {
       throw new ForbiddenException(
         'La connexion par mot de passe est réservée aux administrateurs.',
@@ -140,8 +144,66 @@ export class AuthService {
     });
   }
 
-  async me(userId: string) {
-    return this.users.getAccountProfile(userId);
+  async me(actor: AuthenticatedUser) {
+    return this.users.getAccountProfile(actor.id, actor.schoolId);
+  }
+
+  /** Écoles entre lesquelles la personne connectée peut passer. */
+  async listSchools(actor: AuthenticatedUser) {
+    const session = await this.sessions.findActive(actor.sessionId, actor.id);
+    const schools = await this.roles.listUserSchools(actor.id, session?.client === 'web');
+    return schools.map((school) => ({ ...school, current: school.id === actor.schoolId }));
+  }
+
+  /** Change l'école de la session en cours. Les autres appareils ne changent pas. */
+  async switchSchool(schoolId: string, actor: AuthenticatedUser): Promise<SessionUser> {
+    const schools = await this.listSchools(actor);
+    if (!schools.some((school) => school.id === schoolId)) {
+      throw new ForbiddenException('Vous n’avez pas accès à cet établissement.');
+    }
+    const user = await this.users.findById(actor.id);
+    if (!user) throw new UnauthorizedException('Session invalide ou expirée.');
+    await this.sessions.setActiveSchool(actor.sessionId, actor.id, schoolId);
+    return this.toSessionUser(
+      user,
+      await this.roles.getUserAccess(user, { activeSchoolId: schoolId }),
+    );
+  }
+
+  /**
+   * Mot de passe oublié. La réponse est toujours la même, et l'envoi se fait en arrière-plan :
+   * impossible de deviner si un compte existe, ni par le message ni par le temps de réponse.
+   */
+  requestPasswordReset(dto: ForgotPasswordDto): { requested: true } {
+    void this.sendOwnPasswordReset(dto.email).catch((error: unknown) =>
+      this.logger.error(
+        'Envoi du lien de réinitialisation impossible.',
+        error instanceof Error ? error.stack : String(error),
+      ),
+    );
+    return { requested: true };
+  }
+
+  private async sendOwnPasswordReset(rawEmail: string): Promise<void> {
+    const user = await this.users.findByEmailWithPassword(rawEmail.trim().toLowerCase());
+    // Seuls les administrateurs ont un mot de passe ; les autres passent par Google.
+    if (!user?.passwordHash || user.status !== UserStatus.ACTIVE) return;
+    const now = Date.now();
+    if (now - (this.lastResetRequest.get(user.id) ?? 0) < RESET_COOLDOWN_MS) return;
+    this.lastResetRequest.set(user.id, now);
+    await this.users.sendPasswordResetEmail(user, await this.passwordResetUrl(user), true);
+  }
+
+  private async passwordResetUrl(
+    target: Pick<User, 'id' | 'tokenVersion'>,
+  ): Promise<string> {
+    const token = await this.jwt.signAsync(
+      { sub: target.id, ver: target.tokenVersion, purpose: 'password-reset' },
+      { audience: PASSWORD_RESET_AUDIENCE, expiresIn: '30m' },
+    );
+    const url = new URL('/reset-password', this.config.getOrThrow<string>('FRONTEND_URL'));
+    url.hash = new URLSearchParams({ token }).toString();
+    return url.toString();
   }
 
   async sendAccountAccessEmail(
@@ -150,16 +212,7 @@ export class AuthService {
   ): Promise<{ sent: true }> {
     const target = await this.users.getPasswordRecoveryTarget(userId, actor);
     if (target.hasLocalPassword) {
-      const token = await this.jwt.signAsync(
-        { sub: target.id, ver: target.tokenVersion, purpose: 'password-reset' },
-        { audience: PASSWORD_RESET_AUDIENCE, expiresIn: '30m' },
-      );
-      const resetUrl = new URL(
-        '/reset-password',
-        this.config.getOrThrow<string>('FRONTEND_URL'),
-      );
-      resetUrl.hash = new URLSearchParams({ token }).toString();
-      await this.users.sendPasswordResetEmail(target, resetUrl.toString());
+      await this.users.sendPasswordResetEmail(target, await this.passwordResetUrl(target));
     } else if (target.status === UserStatus.INVITED) {
       await this.users.resendInvitation(userId, actor);
     } else {
@@ -206,8 +259,8 @@ export class AuthService {
     return { reset: true };
   }
 
-  async updateAccountProfile(userId: string, dto: UpdateAccountProfileDto) {
-    return this.users.updateOwnAccountProfile(userId, dto);
+  async updateAccountProfile(actor: AuthenticatedUser, dto: UpdateAccountProfileDto) {
+    return this.users.updateOwnAccountProfile(actor.id, dto, actor.schoolId);
   }
 
   async changeAccountPassword(
@@ -243,7 +296,7 @@ export class AuthService {
       passwordHash,
     );
     await this.sessions.revokeAll(userId, 'PASSWORD_CHANGED');
-    const access = await this.roles.getUserAccess(userId);
+    const access = await this.roles.getUserAccess(updatedUser, { preferAdmin: true });
     return this.buildSession(updatedUser, access, false, {
       client: 'web',
       ...meta,
@@ -322,7 +375,9 @@ export class AuthService {
     }
     this.assertAccountActive(user);
 
-    const access = await this.roles.getUserAccess(user.id);
+    const access = await this.roles.getUserAccess(user, {
+      preferAdmin: client === 'web',
+    });
     if (client === 'web' && !access.isAdmin) {
       throw new AppException(
         HttpStatus.FORBIDDEN,
@@ -389,6 +444,7 @@ export class AuthService {
       expiresAt: new Date(exp * 1000),
       userAgent: ctx.userAgent,
       ip: ctx.ip,
+      activeSchoolId: access.schoolId === user.schoolId ? null : access.schoolId,
     });
 
     return { accessToken, user: this.toSessionUser(user, access) };
@@ -403,7 +459,7 @@ export class AuthService {
       roles: access.roles,
       permissions: access.permissions,
       documentScopes: access.documentScopes,
-      schoolId: user.schoolId ?? undefined,
+      schoolId: access.schoolId ?? undefined,
     };
   }
 }

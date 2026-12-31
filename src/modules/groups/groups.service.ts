@@ -111,7 +111,10 @@ export class GroupsService {
     const group = await this.findScoped(id, actor);
     return this.users
       .createQueryBuilder('user')
-      .where('user.schoolId = :schoolId', { schoolId: group.schoolId })
+      .where(
+        '(user.schoolId = :schoolId OR EXISTS (SELECT 1 FROM role_assignments ra WHERE ra."userId" = user.id AND ra."schoolId" = :schoolId))',
+        { schoolId: group.schoolId },
+      )
       .andWhere('user.status != :suspended', { suspended: UserStatus.SUSPENDED })
       .andWhere(
         'NOT EXISTS (SELECT 1 FROM document_group_members membership WHERE membership."groupId" = :groupId AND membership."userId" = user.id)',
@@ -126,7 +129,11 @@ export class GroupsService {
   async addMember(id: string, userId: string, actor: AuthenticatedUser) {
     const group = await this.findScoped(id, actor);
     const user = await this.users.findOneBy({ id: userId });
-    if (!user || user.schoolId !== group.schoolId || user.status === UserStatus.SUSPENDED) {
+    if (
+      !user ||
+      user.status === UserStatus.SUSPENDED ||
+      !(await this.worksIn(user, group.schoolId))
+    ) {
       throw new BadRequestException('L’utilisateur ne doit pas être suspendu et doit être rattaché au même établissement.');
     }
     const members = await this.members(id, actor);
@@ -227,11 +234,14 @@ export class GroupsService {
     const emails = [...rowsByEmail.keys()];
     const eligibleUsers = emails.length
       ? await this.users.find({
-          where: {
+          where: [
+            { schoolId: group.schoolId },
+            { assignments: { schoolId: group.schoolId } },
+          ].map((school) => ({
             email: In(emails),
-            schoolId: group.schoolId,
             status: Not(UserStatus.SUSPENDED),
-          },
+            ...school,
+          })),
           select: { id: true, email: true },
         })
       : [];
@@ -280,15 +290,22 @@ export class GroupsService {
     await this.groups.createQueryBuilder().relation(DocumentGroup, 'members').of(group).remove(user);
   }
 
-  /** Remplace les groupes d'un utilisateur (page Affectations). */
-  async setUserGroups(userId: string, groupIds: string[], actor: AuthenticatedUser) {
+  /** Remplace les groupes d'un utilisateur dans une école (page Affectations). */
+  async setUserGroups(
+    userId: string,
+    groupIds: string[],
+    actor: AuthenticatedUser,
+    requestedSchoolId?: string,
+  ) {
     const user = await this.users.findOne({
       where: { id: userId },
       relations: { groups: true },
     });
+    const schoolId = requestedSchoolId ?? user?.schoolId ?? null;
     if (
       !user ||
-      (!actor.roles.includes(RoleCode.PlatformAdmin) && user.schoolId !== actor.schoolId)
+      (!actor.roles.includes(RoleCode.PlatformAdmin) && schoolId !== actor.schoolId) ||
+      (schoolId && !(await this.worksIn(user, schoolId)))
     ) {
       throw new NotFoundException('Utilisateur introuvable.');
     }
@@ -297,15 +314,17 @@ export class GroupsService {
     }
     const ids = [...new Set(groupIds)];
     const wanted = ids.length
-      ? await this.groups.findBy({ id: In(ids), isActive: true, schoolId: user.schoolId ?? undefined })
+      ? await this.groups.findBy({ id: In(ids), isActive: true, schoolId: schoolId ?? undefined })
       : [];
-    if (!user.schoolId || wanted.length !== ids.length) {
+    if (!schoolId || wanted.length !== ids.length) {
       throw new BadRequestException(
         'Chaque groupe sélectionné doit appartenir au même établissement.',
       );
     }
-    // Les groupes désactivés gardent leurs membres : seuls les groupes actifs sont remplacés.
-    const current = user.groups.filter((group) => group.isActive).map((group) => group.id);
+    // Les groupes désactivés et ceux des autres écoles ne changent pas.
+    const current = user.groups
+      .filter((group) => group.isActive && group.schoolId === schoolId)
+      .map((group) => group.id);
     await this.users
       .createQueryBuilder()
       .relation(User, 'groups')
@@ -317,6 +336,14 @@ export class GroupsService {
     return wanted
       .map(({ id, name }) => ({ id, name }))
       .sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+  }
+
+  /** École de son compte, ou école où un rôle lui a été attribué. */
+  private async worksIn(user: User, schoolId: string): Promise<boolean> {
+    return (
+      user.schoolId === schoolId ||
+      this.users.existsBy({ id: user.id, assignments: { schoolId } })
+    );
   }
 
   async findScoped(id: string, actor: AuthenticatedUser): Promise<DocumentGroup> {

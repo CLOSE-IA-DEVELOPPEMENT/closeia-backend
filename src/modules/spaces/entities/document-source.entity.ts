@@ -32,6 +32,8 @@ export class DocumentSource {
   @Column({ type: 'date', nullable: true }) documentDate!: string | null;
   @Column({ type: 'jsonb', default: () => "'[]'::jsonb" }) tags!: string[];
   @Column({ type: 'varchar', length: 20, default: SourceStatus.PENDING }) status!: SourceStatus;
+  /** Raison de l'échec, si le statut est ERROR. */
+  @Column({ type: 'varchar', length: 300, nullable: true }) statusDetail!: string | null;
   @Column({ type: 'varchar', length: 500 }) originalName!: string;
   @Column({ type: 'varchar', length: 255 }) storageKey!: string;
   @Column({ type: 'varchar', length: 100 }) mimeType!: string;

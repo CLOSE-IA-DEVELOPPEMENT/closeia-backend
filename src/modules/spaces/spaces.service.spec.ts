@@ -8,6 +8,8 @@ import { DocumentSource } from './entities/document-source.entity';
 import { DocumentSpace, SpacePrivacy } from './entities/document-space.entity';
 import { SpacesService } from './spaces.service';
 import type { DataSource, Repository } from 'typeorm';
+import { AntivirusService } from '../../antivirus/antivirus.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { RagService } from '../../rag/rag.service';
 
 describe('SpacesService access control', () => {
@@ -66,9 +68,11 @@ describe('SpacesService access control', () => {
       }),
     };
     const rag = {
-      ingest: jest.fn().mockResolvedValue(true),
+      ingest: jest.fn().mockResolvedValue({ indexed: true }),
       deactivate: jest.fn().mockResolvedValue(true),
     };
+    const antivirus = { assertClean: jest.fn() };
+    const notifications = { notifyAdmins: jest.fn() };
     const service = new SpacesService(
       spacesRepository as unknown as Repository<DocumentSpace>,
       sourcesRepository as unknown as Repository<DocumentSource>,
@@ -77,6 +81,8 @@ describe('SpacesService access control', () => {
       storage as unknown as StorageService,
       dataSource as unknown as DataSource,
       rag as unknown as RagService,
+      antivirus as unknown as AntivirusService,
+      notifications as unknown as NotificationsService,
     );
     return { service, storage };
   }

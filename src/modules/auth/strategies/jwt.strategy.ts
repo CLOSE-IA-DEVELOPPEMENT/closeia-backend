@@ -42,13 +42,16 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     if (user.status !== UserStatus.ACTIVE) {
       throw new AppException(HttpStatus.UNAUTHORIZED, ErrorCode.AccountSuspended, 'Ce compte est suspendu. Contactez un administrateur.');
     }
-    if (!(await this.sessions.isActive(payload.jti, user.id))) throw revoked();
+    const session = await this.sessions.findActive(payload.jti, user.id);
+    if (!session) throw revoked();
 
-    const access = await this.roles.getUserAccess(user.id);
+    const access = await this.roles.getUserAccess(user, {
+      activeSchoolId: session.activeSchoolId,
+    });
     return {
       id: user.id,
       email: user.email,
-      schoolId: user.schoolId,
+      schoolId: access.schoolId,
       roles: access.roles,
       permissions: access.permissions,
       documentScopes: access.documentScopes,
