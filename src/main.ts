@@ -5,6 +5,7 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
+import { createAppStatusMiddleware } from './common/middleware/app-status.middleware';
 import { EurekaRegistrationService } from './eureka/eureka-registration.service';
 
 async function bootstrap() {
@@ -14,10 +15,12 @@ async function bootstrap() {
 
   app.setGlobalPrefix('api');
   app.use(helmet({ contentSecurityPolicy: isProd ? undefined : false }));
+  app.use(createAppStatusMiddleware(config));
   app.enableCors({
     origin: config.getOrThrow<string>('CORS_ORIGINS').split(',').map((o) => o.trim()),
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'x-app-version'],
+    exposedHeaders: ['x-min-app-version'],
   });
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
   app.useGlobalFilters(new AllExceptionsFilter());
@@ -36,4 +39,4 @@ async function bootstrap() {
   app.get(EurekaRegistrationService).start();
   new Logger('Bootstrap').log(`API : http://localhost:${port}/api  |  Swagger : http://localhost:${port}/api/docs`);
 }
-void bootstrap();
+void bootstrap();
