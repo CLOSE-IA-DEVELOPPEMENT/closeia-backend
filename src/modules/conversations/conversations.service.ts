@@ -10,6 +10,7 @@ import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { Brackets, DataSource, IsNull, Not, Repository, type SelectQueryBuilder } from 'typeorm';
 import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { AiModelsService } from '../ai-models/ai-models.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { RoleCode } from '../roles/roles.constants';
 import { User } from '../users/entities/user.entity';
 import { RagService, type RagChatEvent } from '../../rag/rag.service';
@@ -29,6 +30,22 @@ import {
 import { CreateConversationDto } from './dto/create-conversation.dto';
 import type { HandleReportDto } from './dto/handle-report.dto';
 import { UpdateConversationDto } from './dto/update-conversation.dto';
+
+/** Motifs du signalement, dans les mots de l'application mobile. */
+const REASON_LABELS: Record<string, string> = {
+  incorrect: 'réponse incorrecte',
+  bad_source: 'mauvaise source',
+  incomplete: 'réponse incomplète',
+  off_topic: 'hors sujet',
+  inappropriate: 'contenu inapproprié',
+  other: 'autre motif',
+};
+
+type AnswerMetrics = {
+  responseMs?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+};
 
 const DEFAULT_TITLE = 'Nouvelle conversation';
 const MAX_PAGE_SIZE = 100;
@@ -106,6 +123,7 @@ export class ConversationsService {
     private readonly spaces: SpacesService,
     private readonly rag: RagService,
     private readonly aiModels: AiModelsService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   async create(dto: CreateConversationDto, actor: AuthenticatedUser) {
@@ -322,8 +340,8 @@ export class ConversationsService {
   ): Promise<void> {
     const message = await this.requireAssistantMessage(messageId, actor.id);
     if (!message.reportedAt) {
-      await this.messages.update(
-        { id: message.id },
+      const { affected } = await this.messages.update(
+        { id: message.id, reportedAt: IsNull() },
         {
           reportedAt: new Date(),
           reportReason: details?.reason ?? null,
@@ -331,7 +349,25 @@ export class ConversationsService {
           ...NOT_HANDLED,
         },
       );
+      // Deux envois simultanés du même signalement : une seule alerte.
+      if (affected) await this.alertNewReport(actor, details?.reason);
     }
+  }
+
+  private async alertNewReport(actor: AuthenticatedUser, reason?: string): Promise<void> {
+    const author = await this.dataSource
+      .getRepository(User)
+      .findOneBy({ id: actor.id })
+      .catch(() => null);
+    const name = author ? `${author.firstName} ${author.lastName}`.trim() : actor.email;
+    const label = reason ? REASON_LABELS[reason] : undefined;
+    // L'école du compte, comme dans la liste des signalements.
+    await this.notifications.notifyAdmins(author?.schoolId ?? actor.schoolId, {
+      kind: 'warning',
+      title: 'Nouveau signalement',
+      message: `${name} a signalé une réponse de l’assistant${label ? ` : ${label}` : ''}.`,
+      link: '/conversations',
+    });
   }
 
   /** L'administration garde le signalement : seule la liste de l'étudiant change. */
@@ -726,6 +762,7 @@ export class ConversationsService {
   }): AsyncGenerator<SseEvent> {
     if (params.signal.aborted) return;
 
+    const startedAt = Date.now();
     let answer = '';
     let references: ChatReference[] = [];
     let status: ConversationMessageStatus = 'done';
@@ -855,6 +892,11 @@ export class ConversationsService {
               provider: modelProvider,
               model: modelName,
             },
+            {
+              responseMs: Date.now() - startedAt,
+              inputTokens: event.inputTokens,
+              outputTokens: event.outputTokens,
+            },
           );
           completed = true;
           yield {
@@ -965,6 +1007,7 @@ export class ConversationsService {
     references: ChatReference[],
     status: ConversationMessageStatus,
     model: { provider: string | null; model: string | null },
+    metrics: AnswerMetrics = {},
   ): Promise<{ userMessageId: string; messageId: string }> {
     const createdAt = new Date();
     return this.dataSource.transaction(async (manager) => {
@@ -989,6 +1032,9 @@ export class ConversationsService {
           content: answer,
           modelProvider: model.provider,
           modelName: model.model,
+          responseMs: metrics.responseMs ?? null,
+          inputTokens: metrics.inputTokens ?? null,
+          outputTokens: metrics.outputTokens ?? null,
           references,
           saved: false,
           reportedAt: null,

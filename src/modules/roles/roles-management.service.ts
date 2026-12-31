@@ -103,6 +103,35 @@ export class RolesManagementService {
     return this.toResponse(saved, assignmentCount);
   }
 
+  async remove(id: string): Promise<{ id: string; name: string }> {
+    const role = await this.roles.findOneBy({ id });
+    if (!role) throw new NotFoundException('Rôle introuvable.');
+    if (role.isSystem) {
+      throw new ConflictException('Les rôles système ne peuvent pas être supprimés.');
+    }
+    // Les conditions sont dans la requête : un rôle attribué entre-temps n'est pas supprimé.
+    const result = await this.roles
+      .createQueryBuilder()
+      .delete()
+      .where('id = :id AND "isSystem" = false', { id })
+      .andWhere('NOT EXISTS (SELECT 1 FROM role_assignments a WHERE a."roleId" = :id)')
+      .andWhere(
+        `NOT EXISTS (
+          SELECT 1 FROM document_sources s
+          WHERE s."deletedAt" IS NULL AND s."isCurrent" = true
+            AND jsonb_exists(s."roleCodes", :code)
+        )`,
+        { code: role.code },
+      )
+      .execute();
+    if (!result.affected) {
+      throw new ConflictException(
+        'Ce rôle est encore utilisé. Retirez-le d’abord aux personnes et aux documents concernés.',
+      );
+    }
+    return { id: role.id, name: role.name };
+  }
+
   private toResponse(role: Role, assignmentCount: number) {
     return {
       id: role.id,

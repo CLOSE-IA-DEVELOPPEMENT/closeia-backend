@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { MailerService } from '@nestjs-modules/mailer';
+import { type EmailContent, renderHtml, renderText } from './email-layout';
 
 export interface WelcomeEmailInput {
   email: string;
@@ -13,21 +14,33 @@ export interface WelcomeEmailInput {
   roleCode: string;
   roleName: string;
   schoolName: string;
+  /** Administrateurs seulement : mot de passe choisi à la création du compte. */
   password?: string;
 }
 
 export interface AccountAccessEmailInput {
   email: string;
   firstName: string;
+  lastName: string;
   resetUrl?: string;
+  /** Demande faite par la personne elle-même (« Mot de passe oublié »). */
+  requestedBySelf?: boolean;
 }
 
 const DEFAULT_MOBILE_APP_URL =
-  'https://play.google.com/store/apps/details?id=com.closeia.mobile';
+  'https://play.google.com/store/apps/details?id=com.hilphasteam.DevMobile';
+const APP_CHECK_MS = 60 * 60 * 1000;
+
+/** La civilité n'est pas enregistrée : « M./Mme » convient à tout le monde. */
+function greetingFor(person: { firstName: string; lastName: string }): string {
+  const name = `${person.firstName.trim()} ${person.lastName.trim()}`.trim();
+  return name ? `Bonjour M./Mme ${name}` : 'Bonjour';
+}
 
 @Injectable()
 export class WelcomeEmailService {
   private readonly logger = new Logger(WelcomeEmailService.name);
+  private appCheck?: { at: number; published: Promise<boolean> };
 
   constructor(
     private readonly mailer: MailerService,
@@ -35,130 +48,164 @@ export class WelcomeEmailService {
   ) {}
 
   async sendWelcome(input: WelcomeEmailInput): Promise<void> {
-    const frontendUrl = this.requireEmailConfiguration();
-    const mobileAppUrl =
-      this.config.get<string>('MOBILE_APP_URL') ?? DEFAULT_MOBILE_APP_URL;
-
-    const webUrl = new URL('/login', frontendUrl).toString();
-    const fullName = [input.firstName, input.lastName]
-      .map((part) => part.trim())
-      .filter(Boolean)
-      .join(' ');
-    const name = fullName || 'Bonjour';
-    const roleName = input.roleName.trim();
+    const siteUrl = this.requireEmailConfiguration();
     const schoolName = input.schoolName.trim() || 'votre établissement';
-    const greeting =
-      input.roleCode === 'STUDENT'
-        ? `Bonjour étudiant(e) ${name}`
-        : `Bonjour ${name}`;
-    const title =
-      input.roleCode === 'STUDENT'
-        ? 'Votre espace étudiant vous attend'
-        : 'Votre compte CloseIA est prêt';
-    const intro =
-      input.roleCode === 'STUDENT'
-        ? `Votre compte étudiant a été créé pour ${schoolName}. Retrouvez vos ressources et échangez avec votre assistant pédagogique depuis CloseIA.`
-        : `Votre compte a été créé sur CloseIA pour ${schoolName}. Vous pouvez dès maintenant accéder à votre espace.`;
-    const text = [
-      greeting,
-      '',
-      intro,
-      `Établissement : ${schoolName}`,
-      `Rôle : ${roleName}`,
-      ...(input.password
-        ? [
-            '',
-            'IDENTIFIANTS ADMINISTRATEUR',
-            `Adresse e-mail : ${input.email}`,
-            `Mot de passe initial : ${input.password}`,
-            'Conservez-le en lieu sûr et ne le partagez avec personne.',
-          ]
-        : []),
-      '',
-      `Accéder à CloseIA sur le web : ${webUrl}`,
-      `Télécharger CloseIA sur Android : ${mobileAppUrl}`,
-      '',
-      'Les liens de téléchargement peuvent être provisoires avant le déploiement des applications.',
-      'À bientôt sur CloseIA.',
-      'L’équipe CloseIA',
-    ].join('\n');
+    const common = {
+      greeting: greetingFor(input),
+      details: [
+        { label: 'Établissement', value: schoolName },
+        { label: 'Rôle', value: input.roleName.trim() },
+        { label: 'Adresse de connexion', value: input.email },
+      ],
+    };
+    const content: EmailContent = input.password
+      ? {
+          ...common,
+          // Jamais dans l'aperçu : il s'affiche sur l'écran verrouillé du téléphone.
+          preview: 'Vos identifiants pour ouvrir le portail d’administration.',
+          title: 'Votre compte administrateur est prêt',
+          paragraphs: [
+            'Vous pouvez maintenant gérer les utilisateurs, les documents et les signalements de votre établissement depuis le portail CloseIA.',
+            'Voici vos identifiants :',
+          ],
+          details: [
+            ...common.details,
+            { label: 'Mot de passe initial', value: input.password },
+          ],
+          button: {
+            label: 'Ouvrir le portail',
+            url: new URL('/login', siteUrl).toString(),
+          },
+          note: 'Changez ce mot de passe après votre première connexion, dans Paramètres. Ne transférez pas ce message et ne partagez pas vos identifiants.',
+        }
+      : { ...common, ...(await this.memberContent()) };
 
-    try {
-      await this.mailer.sendMail({
-        to: input.email,
-        subject:
-          input.roleCode === 'STUDENT'
-            ? 'Bienvenue sur CloseIA — espace étudiant'
-            : 'Bienvenue sur CloseIA',
-        text,
-        html: this.buildHtml({
-          email: input.email,
-          greeting,
-          title,
-          intro,
-          roleName,
-          schoolName,
-          webUrl,
-          mobileAppUrl,
-          password: input.password,
-        }),
-      });
-    } catch (error) {
-      this.logger.error(
-        `Échec de l’envoi du courriel de bienvenue à ${input.email}.`,
-        error instanceof Error ? error.stack : String(error),
-      );
-      throw new ServiceUnavailableException(
-        'Le compte a été créé, mais le courriel de bienvenue n’a pas pu être envoyé.',
-      );
-    }
+    await this.send(
+      input.email,
+      input.password
+        ? 'Votre compte administrateur CloseIA'
+        : `Votre accès à CloseIA — ${schoolName}`,
+      content,
+      siteUrl,
+      'Le compte a été créé, mais le courriel de bienvenue n’a pas pu être envoyé.',
+    );
   }
 
   async sendPasswordReset(input: AccountAccessEmailInput): Promise<void> {
-    const frontendUrl = this.requireEmailConfiguration();
-    const isGoogleAccount = !input.resetUrl;
-    const actionUrl =
-      input.resetUrl ?? 'https://accounts.google.com/signin/recovery';
-    const firstName = input.firstName.trim() || 'Bonjour';
-    const intro = isGoogleAccount
-      ? 'Ce compte CloseIA utilise Google Workspace pour se connecter. Le mot de passe est géré par Google, pas par CloseIA.'
-      : 'Un administrateur a demandé l’envoi d’un lien pour réinitialiser le mot de passe de votre compte CloseIA.';
-    const action = isGoogleAccount
-      ? 'Récupérer mon compte Google'
-      : 'Réinitialiser mon mot de passe';
-    const extra = isGoogleAccount
-      ? 'Si vous n’arrivez toujours pas à vous connecter, contactez l’administrateur de votre établissement.'
-      : 'Ce lien est valable pendant 30 minutes et ne peut être utilisé qu’une seule fois. Si vous n’êtes pas à l’origine de cette demande, ignorez ce courriel.';
-    const text = [
-      `Bonjour ${firstName},`,
-      '',
-      intro,
-      '',
-      `${action} : ${actionUrl}`,
-      '',
-      extra,
-      `Accéder à CloseIA : ${new URL('/login', frontendUrl).toString()}`,
-      '',
-      'L’équipe CloseIA',
-    ].join('\n');
+    const siteUrl = this.requireEmailConfiguration();
+    const greeting = greetingFor(input);
+    const content: EmailContent = input.resetUrl
+      ? {
+          greeting,
+          preview: 'Votre lien est valable pendant 30 minutes.',
+          title: 'Choisissez un nouveau mot de passe',
+          paragraphs: [
+            input.requestedBySelf
+              ? 'Vous avez demandé un lien pour changer le mot de passe de votre compte CloseIA.'
+              : 'Un administrateur a demandé l’envoi d’un lien pour changer le mot de passe de votre compte CloseIA.',
+          ],
+          button: { label: 'Changer mon mot de passe', url: input.resetUrl },
+          note: 'Ce lien est valable pendant 30 minutes et ne peut être utilisé qu’une seule fois. Si vous n’avez rien demandé, ignorez ce message : votre mot de passe actuel reste valable.',
+        }
+      : {
+          greeting,
+          preview: 'CloseIA utilise votre compte Google : voici comment retrouver votre accès.',
+          title: 'Retrouver l’accès à votre compte',
+          paragraphs: [
+            'Votre compte CloseIA s’ouvre avec le compte Google de votre établissement. CloseIA ne connaît donc pas votre mot de passe.',
+          ],
+          steps: [
+            'Ouvrez CloseIA et touchez « Se connecter avec Google ».',
+            `Choisissez l’adresse ${input.email}.`,
+            'Si Google refuse votre mot de passe, récupérez-le avec le bouton ci-dessous.',
+          ],
+          button: {
+            label: 'Récupérer mon compte Google',
+            url: 'https://accounts.google.com/signin/recovery',
+          },
+          note: 'Toujours bloqué ? Contactez l’administrateur de votre établissement.',
+        };
 
+    await this.send(
+      input.email,
+      input.resetUrl
+        ? 'Changer votre mot de passe CloseIA'
+        : 'Accès à votre compte CloseIA',
+      content,
+      siteUrl,
+      'Le courriel contenant les instructions d’accès n’a pas pu être envoyé.',
+    );
+  }
+
+  /** Étudiants, personnel et invités : l'application mobile seulement, le portail leur est fermé. */
+  private async memberContent(): Promise<
+    Omit<EmailContent, 'greeting' | 'details'>
+  > {
+    const published = await this.isMobileAppPublished();
+    return {
+      preview: 'Posez vos questions sur les documents de votre établissement.',
+      title: 'Bienvenue sur CloseIA',
+      paragraphs: [
+        'Votre compte est ouvert. CloseIA répond à vos questions à partir des documents de votre établissement, et vous montre toujours ses sources.',
+      ],
+      steps: [
+        published
+          ? 'Installez l’application CloseIA sur votre téléphone Android.'
+          : 'Installez l’application CloseIA dès que votre établissement vous l’indique : elle arrive bientôt sur le Play Store.',
+        'Touchez « Se connecter avec Google ».',
+        'Choisissez l’adresse de connexion indiquée ci-dessus. Aucun mot de passe CloseIA à retenir.',
+      ],
+      ...(published
+        ? {
+            button: {
+              label: 'Installer l’application',
+              url: this.mobileAppUrl(),
+            },
+          }
+        : {}),
+    };
+  }
+
+  private mobileAppUrl(): string {
+    return this.config.get<string>('MOBILE_APP_URL') ?? DEFAULT_MOBILE_APP_URL;
+  }
+
+  /** Pas de bouton vers une page introuvable : on vérifie que l'application est en ligne (1 fois par heure). */
+  private isMobileAppPublished(): Promise<boolean> {
+    if (!this.appCheck || Date.now() - this.appCheck.at > APP_CHECK_MS) {
+      this.appCheck = {
+        at: Date.now(),
+        published: fetch(this.mobileAppUrl(), {
+          signal: AbortSignal.timeout(4000),
+        }).then(
+          (response) => response.ok,
+          () => false,
+        ),
+      };
+    }
+    return this.appCheck.published;
+  }
+
+  private async send(
+    to: string,
+    subject: string,
+    content: EmailContent,
+    siteUrl: string,
+    failure: string,
+  ): Promise<void> {
     try {
       await this.mailer.sendMail({
-        to: input.email,
-        subject: isGoogleAccount
-          ? 'Accès à votre compte CloseIA'
-          : 'Réinitialisation du mot de passe CloseIA',
-        text,
-        html: `<main style="margin:0;background:#f2f6fb;padding:28px 12px;font-family:Arial,Helvetica,sans-serif;color:#18324b"><table role="presentation" align="center" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;margin:0 auto;background:#fff;border:1px solid #e1e9f2;border-radius:18px"><tr><td style="background:#12304c;padding:24px 30px"><p style="margin:0 0 8px;color:#a8d7ff;font-size:12px;font-weight:700;letter-spacing:.18em">CLOSEIA</p><h1 style="margin:0;color:#fff;font-size:24px">${isGoogleAccount ? 'Récupérer votre accès' : 'Réinitialiser votre mot de passe'}</h1></td></tr><tr><td style="padding:26px 30px"><p style="font-size:15px;font-weight:700">Bonjour ${this.escapeHtml(firstName)},</p><p style="color:#52677d;font-size:14px;line-height:1.7">${this.escapeHtml(intro)}</p><p style="margin:24px 0"><a href="${this.escapeHtml(actionUrl)}" style="display:inline-block;padding:13px 20px;background:#1675b9;border-radius:8px;color:#fff;font-size:14px;font-weight:700;text-decoration:none">${action}</a></p><p style="color:#7a8a9b;font-size:12px;line-height:1.6">${this.escapeHtml(extra)}</p><p style="color:#7a8a9b;font-size:12px"><a href="${this.escapeHtml(new URL('/login', frontendUrl).toString())}">Accéder à CloseIA</a></p></td></tr></table></main>`,
+        to,
+        subject,
+        text: renderText(content),
+        html: renderHtml(content, siteUrl),
       });
     } catch (error) {
       this.logger.error(
-        `Échec de l’envoi des instructions d’accès à ${input.email}.`,
+        `Échec de l’envoi de « ${subject} » à ${to}.`,
         error instanceof Error ? error.stack : String(error),
       );
-      throw new ServiceUnavailableException(
-        'Le courriel contenant les instructions d’accès n’a pas pu être envoyé.',
-      );
+      throw new ServiceUnavailableException(failure);
     }
   }
 
@@ -174,37 +221,5 @@ export class WelcomeEmailService {
       );
     }
     return frontendUrl;
-  }
-
-  private buildHtml(input: {
-    email: string;
-    greeting: string;
-    title: string;
-    intro: string;
-    roleName: string;
-    schoolName: string;
-    webUrl: string;
-    mobileAppUrl: string;
-    password?: string;
-  }): string {
-    const escape = (value: string) => this.escapeHtml(value);
-    const passwordBlock = input.password
-      ? `<tr><td style="padding:0 32px 24px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#fff8e8;border:1px solid #f1dfb5;border-radius:12px"><tr><td style="padding:18px 20px"><p style="margin:0 0 12px;color:#785b18;font-size:13px;font-weight:700;letter-spacing:.04em">VOS IDENTIFIANTS ADMINISTRATEUR</p><p style="margin:0 0 8px;color:#18324b;font-size:14px"><strong>Adresse e-mail</strong><br>${escape(input.email)}</p><p style="margin:0 0 10px;color:#18324b;font-size:14px"><strong>Mot de passe initial</strong><br><span style="font-family:Consolas,monospace;font-size:16px;word-break:break-all">${escape(input.password)}</span></p><p style="margin:0;color:#785b18;font-size:12px;line-height:1.6">Ce mot de passe vous est transmis pour votre première connexion. Gardez ce message confidentiel et ne transférez pas vos identifiants.</p></td></tr></table></td></tr>`
-      : '';
-
-    return `<main style="margin:0;background:#f2f6fb;padding:28px 12px;font-family:Arial,Helvetica,sans-serif;color:#18324b"><table role="presentation" align="center" width="100%" cellpadding="0" cellspacing="0" style="max-width:620px;margin:0 auto;background:#fff;border:1px solid #e1e9f2;border-radius:18px;overflow:hidden"><tr><td style="background:#12304c;padding:28px 32px"><p style="margin:0 0 10px;color:#a8d7ff;font-size:12px;font-weight:700;letter-spacing:.18em">CLOSEIA</p><h1 style="margin:0;color:#fff;font-size:26px;line-height:1.25">${escape(input.title)}</h1></td></tr><tr><td style="padding:28px 32px 18px"><p style="margin:0 0 14px;font-size:16px;font-weight:700">${escape(input.greeting)},</p><p style="margin:0;color:#52677d;font-size:14px;line-height:1.7">${escape(input.intro)}</p></td></tr><tr><td style="padding:0 32px 24px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f5f8fc;border-radius:12px"><tr><td style="padding:16px 18px"><p style="margin:0 0 8px;color:#72849a;font-size:11px;font-weight:700;letter-spacing:.1em;text-transform:uppercase">Récapitulatif du compte</p><p style="margin:0 0 6px;font-size:14px"><strong>Rôle :</strong> ${escape(input.roleName)}</p><p style="margin:0;font-size:14px"><strong>Établissement :</strong> ${escape(input.schoolName)}</p></td></tr></table></td></tr>${passwordBlock}<tr><td style="padding:0 32px 12px"><p style="margin:0 0 12px;color:#52677d;font-size:13px;line-height:1.6">Retrouvez CloseIA sur vos appareils :</p><p style="margin:0 0 12px"><a href="${escape(input.webUrl)}" style="display:inline-block;padding:13px 20px;background:#1675b9;border-radius:8px;color:#fff;font-size:14px;font-weight:700;text-decoration:none">Accéder à la plateforme web</a></p><p style="margin:0 0 8px"><a href="${escape(input.mobileAppUrl)}" style="display:inline-block;padding:12px 20px;background:#e8f3fc;border:1px solid #cfe4f5;border-radius:8px;color:#155d91;font-size:14px;font-weight:700;text-decoration:none">Télécharger l’application Android</a></p><p style="margin:0;color:#7a8a9b;font-size:11px;line-height:1.5">Le lien mobile peut être provisoire jusqu’à la publication de l’application sur le Play Store.</p></td></tr><tr><td style="padding:18px 32px 26px"><p style="margin:0;color:#52677d;font-size:13px;line-height:1.6">Nous sommes ravis de vous accueillir. À bientôt sur CloseIA !<br><strong>L’équipe CloseIA</strong></p></td></tr><tr><td style="border-top:1px solid #e8eef5;padding:16px 32px"><p style="margin:0;color:#8a99a9;font-size:11px;line-height:1.5">Cet e-mail a été envoyé automatiquement. Si vous n’attendiez pas ce message, contactez l’administrateur de votre établissement.</p></td></tr></table></main>`;
-  }
-
-  private escapeHtml(value: string): string {
-    return value.replace(/[&<>"']/g, (character) => {
-      const entities: Record<string, string> = {
-        '&': '&amp;',
-        '<': '&lt;',
-        '>': '&gt;',
-        '"': '&quot;',
-        "'": '&#39;',
-      };
-      return entities[character] ?? character;
-    });
   }
 }

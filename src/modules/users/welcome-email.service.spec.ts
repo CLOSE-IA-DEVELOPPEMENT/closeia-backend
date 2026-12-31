@@ -32,108 +32,109 @@ describe('WelcomeEmailService', () => {
     service = module.get<WelcomeEmailService>(WelcomeEmailService);
   });
 
-  it('sends student-specific welcome content with school and both platform links', async () => {
-    await service.sendWelcome({
-      email: 'student@school.example',
-      firstName: 'Aïcha',
-      lastName: 'Diallo',
-      roleCode: 'STUDENT',
-      roleName: 'Étudiant',
-      schoolName: 'Lycée des Horizons',
-    });
+  type Message = { to: string; subject: string; text: string; html: string };
+  const sent = () => sendMail.mock.calls[0][0] as Message;
+  const student = {
+    email: 'student@school.example',
+    firstName: 'Aïcha',
+    lastName: 'Diallo',
+    roleCode: 'STUDENT',
+    roleName: 'Étudiant',
+    schoolName: 'Lycée des Horizons',
+  };
+  const playStore = (ok: boolean) =>
+    jest.spyOn(globalThis, 'fetch').mockResolvedValue({ ok } as Response);
 
-    const message = sendMail.mock.calls[0][0] as {
-      subject: string;
-      text: string;
-      html: string;
-    };
-    expect(message.subject).toContain('espace étudiant');
-    expect(message.text).toContain('Bonjour étudiant(e) Aïcha Diallo');
-    expect(message.text).toContain('Lycée des Horizons');
-    expect(message.text).toContain('https://web.closeia.example/login');
-    expect(message.text).toContain(
-      'https://play.google.com/store/apps/details',
-    );
-    expect(message.html).toContain('Accéder à la plateforme web');
-    expect(message.html).toContain('Télécharger l’application Android');
-    expect(message.html).not.toContain('Mot de passe initial');
+  afterEach(() => jest.restoreAllMocks());
+
+  it('explains to members how to sign in, without linking to the admin portal', async () => {
+    playStore(true);
+    await service.sendWelcome(student);
+
+    const { subject, text, html } = sent();
+    expect(subject).toBe('Votre accès à CloseIA — Lycée des Horizons');
+    for (const body of [text, html]) {
+      expect(body).toContain('Bonjour M./Mme Aïcha Diallo,');
+      expect(body).toContain('student@school.example');
+      expect(body).toContain('Se connecter avec Google');
+      expect(body).toContain('https://play.google.com/store/apps/details');
+      expect(body).not.toContain('https://web.closeia.example/login');
+    }
   });
 
-  it('includes administrator role and initial password only in the welcome email', async () => {
+  it('does not link to the Play Store before the application is published', async () => {
+    playStore(false);
+    await service.sendWelcome(student);
+
+    expect(sent().text).toContain('elle arrive bientôt sur le Play Store');
+    expect(sent().text).not.toContain('https://play.google.com');
+    expect(sent().html).not.toContain('https://play.google.com');
+  });
+
+  it('gives administrators their initial password and the portal address', async () => {
     await service.sendWelcome({
+      ...student,
       email: 'admin@school.example',
-      firstName: 'Nadia',
-      lastName: 'Martin',
       roleCode: 'SCHOOL_ADMIN',
-      roleName: 'Administratrice école',
-      schoolName: 'Collège du Centre',
+      roleName: 'Administrateur école',
       password: 'Initial-Admin-2026',
     });
 
-    const message = sendMail.mock.calls[0][0] as {
-      text: string;
-      html: string;
-    };
-    expect(message.text).toContain('Administratrice école');
-    expect(message.text).toContain('Initial-Admin-2026');
-    expect(message.html).toContain('Initial-Admin-2026');
-    expect(message.html).toContain('Collège du Centre');
-    expect(message.html).toContain('Accéder à la plateforme web');
-    expect(message.html).toContain('Télécharger l’application Android');
+    const { subject, text, html } = sent();
+    expect(subject).not.toContain('Initial-Admin-2026');
+    for (const body of [text, html]) {
+      expect(body).toContain('admin@school.example');
+      expect(body).toContain('Initial-Admin-2026');
+      expect(body).toContain('https://web.closeia.example/login');
+      expect(body).toContain('Changez ce mot de passe');
+    }
+  });
+
+  it('never mentions an initial password to other members', async () => {
+    playStore(false);
+    await service.sendWelcome(student);
+    expect(sent().text).not.toContain('Mot de passe initial');
   });
 
   it('escapes user-provided content in HTML', async () => {
+    playStore(false);
     await service.sendWelcome({
-      email: 'user@school.example',
+      ...student,
       firstName: '<script>alert(1)</script>',
-      lastName: 'User',
-      roleCode: 'STAFF',
-      roleName: 'Personnel',
       schoolName: 'École & Collège',
     });
 
-    const message = sendMail.mock.calls[0][0] as { html: string };
-    expect(message.html).not.toContain('<script>');
-    expect(message.html).toContain('&lt;script&gt;');
-    expect(message.html).toContain('École &amp; Collège');
+    expect(sent().html).not.toContain('<script>');
+    expect(sent().html).toContain('&lt;script&gt;');
+    expect(sent().html).toContain('École &amp; Collège');
   });
 
   it('sends a one-use reset link for accounts with a local password', async () => {
+    const resetUrl = 'https://web.closeia.example/reset-password#token=secret-token';
     await service.sendPasswordReset({
       email: 'admin@school.example',
       firstName: 'Nadia',
-      resetUrl: 'https://web.closeia.example/reset-password#token=secret-token',
+      lastName: 'Martin',
+      resetUrl,
     });
 
-    const message = sendMail.mock.calls[0][0] as {
-      subject: string;
-      text: string;
-      html: string;
-    };
-    expect(message.subject).toContain('Réinitialisation');
-    expect(message.text).toContain(
-      'https://web.closeia.example/reset-password#token=secret-token',
-    );
-    expect(message.text).toContain('30 minutes');
-    expect(message.html).toContain('Réinitialiser mon mot de passe');
+    expect(sent().text).toContain('Bonjour M./Mme Nadia Martin,');
+    expect(sent().subject).toBe('Changer votre mot de passe CloseIA');
+    expect(sent().text).toContain(resetUrl);
+    expect(sent().text).toContain('30 minutes');
+    expect(sent().html).toContain(resetUrl);
   });
 
   it('directs Google-only accounts to Google account recovery', async () => {
     await service.sendPasswordReset({
       email: 'teacher@school.example',
       firstName: 'Sam',
+      lastName: '',
     });
 
-    const message = sendMail.mock.calls[0][0] as {
-      subject: string;
-      text: string;
-      html: string;
-    };
-    expect(message.subject).toContain('Accès à votre compte');
-    expect(message.text).toContain(
-      'https://accounts.google.com/signin/recovery',
-    );
-    expect(message.html).toContain('Récupérer mon compte Google');
-    expect(message.text).not.toContain('réinitialiser le mot de passe');
+    expect(sent().subject).toContain('Accès à votre compte');
+    expect(sent().text).toContain('https://accounts.google.com/signin/recovery');
+    expect(sent().text).toContain('teacher@school.example');
+    expect(sent().html).toContain('Récupérer mon compte Google');
   });
 });

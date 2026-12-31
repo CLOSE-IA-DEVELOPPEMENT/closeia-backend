@@ -60,6 +60,16 @@ export class ConversationMessage {
   @Column({ type: 'varchar', length: 120, nullable: true })
   modelName!: string | null;
 
+  // Mesures de la réponse, pour le tableau de bord. Absentes des anciens messages.
+  @Column({ type: 'int', nullable: true })
+  responseMs!: number | null;
+
+  @Column({ type: 'int', nullable: true })
+  inputTokens!: number | null;
+
+  @Column({ type: 'int', nullable: true })
+  outputTokens!: number | null;
+
   @Column({ type: 'jsonb', default: () => "'[]'::jsonb" })
   references!: ChatReference[];
 

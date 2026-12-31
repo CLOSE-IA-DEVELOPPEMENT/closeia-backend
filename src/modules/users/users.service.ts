@@ -127,17 +127,30 @@ export class UsersService {
       .getOne();
   }
 
-  async getAccountProfile(id: string): Promise<AccountProfileView> {
+  /** « schoolId » : école de la session, si elle diffère de celle du compte. */
+  async getAccountProfile(
+    id: string,
+    schoolId?: string | null,
+  ): Promise<AccountProfileView> {
     const user = await this.users
       .createQueryBuilder('user')
       .leftJoinAndSelect('user.school', 'school')
       .leftJoinAndSelect('user.assignments', 'assignment')
       .leftJoinAndSelect('assignment.role', 'role')
+      .leftJoinAndSelect('assignment.school', 'assignmentSchool')
       .leftJoinAndSelect('user.groups', 'group', 'group.isActive = true')
       .addSelect('user.passwordHash')
       .where('user.id = :id', { id })
       .getOne();
     if (!user) throw new NotFoundException('Compte introuvable.');
+    const activeId = schoolId ?? user.schoolId;
+    const assignments = (user.assignments ?? []).filter(
+      (assignment) => !assignment.schoolId || assignment.schoolId === activeId,
+    );
+    const school =
+      activeId === user.schoolId
+        ? user.school
+        : (assignments.find((assignment) => assignment.schoolId === activeId)?.school ?? null);
 
     return {
       id: user.id,
@@ -146,14 +159,13 @@ export class UsersService {
       lastName: user.lastName,
       fullName: `${user.firstName} ${user.lastName}`.trim(),
       avatarUrl: user.avatarUrl,
-      roles: (user.assignments ?? []).map(({ role }) => ({
+      roles: assignments.map(({ role }) => ({
         code: role.code,
         name: role.name,
       })),
-      school: user.school
-        ? { id: user.school.id, name: user.school.name }
-        : null,
+      school: school ? { id: school.id, name: school.name } : null,
       groups: (user.groups ?? [])
+        .filter((group) => group.schoolId === activeId)
         .map(({ id, name }) => ({ id, name }))
         .sort((a, b) => a.name.localeCompare(b.name, 'fr')),
       status: user.status,
@@ -167,13 +179,14 @@ export class UsersService {
   async updateOwnAccountProfile(
     id: string,
     update: AccountNameUpdate,
+    schoolId?: string | null,
   ): Promise<AccountProfileView> {
     const user = await this.users.findOneBy({ id });
     if (!user) throw new NotFoundException('Compte introuvable.');
     user.firstName = update.firstName;
     user.lastName = update.lastName;
     await this.users.save(user);
-    return this.getAccountProfile(id);
+    return this.getAccountProfile(id, schoolId);
   }
 
   async updateOwnPasswordHash(id: string, passwordHash: string): Promise<User> {
@@ -277,13 +290,16 @@ export class UsersService {
         'Une invitation ne peut être renvoyée qu’à un compte en attente.',
       );
     }
-    if (!user.school || !user.assignments?.length) {
+    // Les rôles tenus dans une autre école ne concernent pas cette invitation.
+    const assignment = user.assignments?.find(
+      ({ schoolId }) => !schoolId || schoolId === user.schoolId,
+    );
+    if (!user.school || !assignment) {
       throw new BadRequestException(
         'Le compte doit avoir un établissement et un rôle avant l’envoi de l’invitation.',
       );
     }
 
-    const assignment = user.assignments[0];
     await this.welcomeEmail.sendWelcome({
       email: user.email,
       firstName: user.firstName,
@@ -318,13 +334,16 @@ export class UsersService {
   }
 
   sendPasswordResetEmail(
-    target: PasswordRecoveryTarget,
+    target: Pick<PasswordRecoveryTarget, 'email' | 'firstName' | 'lastName'>,
     resetUrl: string,
+    requestedBySelf = false,
   ): Promise<void> {
     return this.welcomeEmail.sendPasswordReset({
       email: target.email,
       firstName: target.firstName,
+      lastName: target.lastName,
       resetUrl,
+      requestedBySelf,
     });
   }
 
@@ -332,6 +351,7 @@ export class UsersService {
     return this.welcomeEmail.sendPasswordReset({
       email: target.email,
       firstName: target.firstName,
+      lastName: target.lastName,
     });
   }
 
@@ -772,7 +792,9 @@ export class UsersService {
       roles: [
         ...new Map(
           (user.assignments ?? [])
-            .filter((assignment) => !!assignment.role)
+            .filter(
+              ({ role, schoolId }) => !!role && (!schoolId || schoolId === user.schoolId),
+            )
             .map((assignment) => [
               assignment.role.code,
               { code: assignment.role.code, name: assignment.role.name },

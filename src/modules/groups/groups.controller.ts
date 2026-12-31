@@ -34,7 +34,7 @@ export class GroupsController {
     @Body() dto: UserGroupsDto,
     @CurrentUser() actor: AuthenticatedUser,
   ) {
-    return this.groups.setUserGroups(userId, dto.groupIds, actor);
+    return this.groups.setUserGroups(userId, dto.groupIds, actor, dto.schoolId);
   }
 
   @Patch(':id')

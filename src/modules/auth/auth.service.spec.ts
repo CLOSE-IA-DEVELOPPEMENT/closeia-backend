@@ -410,4 +410,38 @@ describe('AuthService password login', () => {
     ).rejects.toBeInstanceOf(BadRequestException);
     expect(users.findByIdWithPassword).not.toHaveBeenCalled();
   });
+
+  describe('forgotten password', () => {
+    const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+    it('emails an administrator once, with the same answer for everybody', async () => {
+      users.sendPasswordResetEmail.mockResolvedValue(undefined);
+      users.findByEmailWithPassword.mockResolvedValue(user('hash'));
+      const answer = service.requestPasswordReset({ email: ' Admin@School.example ' });
+      service.requestPasswordReset({ email: 'admin@school.example' });
+      await flush();
+      expect(users.findByEmailWithPassword).toHaveBeenCalledWith('admin@school.example');
+      expect(users.sendPasswordResetEmail).toHaveBeenCalledTimes(1);
+      expect(users.sendPasswordResetEmail).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'user-id' }),
+        'https://web.closeia.example/reset-password#token=signed-jwt',
+        true,
+      );
+
+      users.findByEmailWithPassword.mockResolvedValue(null);
+      expect(service.requestPasswordReset({ email: 'x@y.z' })).toEqual(answer);
+    });
+
+    it('sends nothing to Google or suspended accounts', async () => {
+      for (const account of [
+        { ...user('hash'), passwordHash: null },
+        { ...user('hash'), status: UserStatus.SUSPENDED },
+      ]) {
+        users.findByEmailWithPassword.mockResolvedValue(account);
+        service.requestPasswordReset({ email: 'admin@school.example' });
+        await flush();
+      }
+      expect(users.sendPasswordResetEmail).not.toHaveBeenCalled();
+    });
+  });
 });

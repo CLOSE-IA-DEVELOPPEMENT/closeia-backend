@@ -7,6 +7,7 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Put,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
@@ -21,6 +22,8 @@ import { ReqMeta } from '../../common/decorators/request-meta.decorator';
 import type { RequestMeta } from '../../common/decorators/request-meta.decorator';
 import { ChangeAccountPasswordDto } from './dto/change-account-password.dto';
 import { UpdateAccountProfileDto } from './dto/update-account-profile.dto';
+import { ForgotPasswordDto } from './dto/forgot-password.dto';
+import { SwitchSchoolDto } from './dto/switch-school.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
 import { Permissions } from '../../common/decorators/permissions.decorator';
 
@@ -55,6 +58,15 @@ export class AuthController {
     return this.auth.loginWithPassword(dto, meta);
   }
 
+  /** Envoie un lien aux administrateurs. La réponse ne dit jamais si le compte existe. */
+  @Public()
+  @Throttle({ default: { limit: 3, ttl: 60_000 } })
+  @Post('password-forgot')
+  @HttpCode(200)
+  requestPasswordReset(@Body() dto: ForgotPasswordDto) {
+    return this.auth.requestPasswordReset(dto);
+  }
+
   @Public()
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @Post('password-reset')
@@ -78,7 +90,19 @@ export class AuthController {
   @ApiBearerAuth()
   @Get('me')
   me(@CurrentUser() user: AuthenticatedUser) {
-    return this.auth.me(user.id);
+    return this.auth.me(user);
+  }
+
+  @ApiBearerAuth()
+  @Get('schools')
+  listSchools(@CurrentUser() user: AuthenticatedUser) {
+    return this.auth.listSchools(user);
+  }
+
+  @ApiBearerAuth()
+  @Put('school')
+  switchSchool(@CurrentUser() user: AuthenticatedUser, @Body() dto: SwitchSchoolDto) {
+    return this.auth.switchSchool(dto.schoolId, user);
   }
 
   @ApiBearerAuth()
@@ -87,7 +111,7 @@ export class AuthController {
     @CurrentUser() user: AuthenticatedUser,
     @Body() dto: UpdateAccountProfileDto,
   ) {
-    return this.auth.updateAccountProfile(user.id, dto);
+    return this.auth.updateAccountProfile(user, dto);
   }
 
   @ApiBearerAuth()

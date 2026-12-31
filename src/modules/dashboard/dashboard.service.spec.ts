@@ -19,7 +19,9 @@ function queryBuilder(rows: object[]) {
     andWhere: jest.fn(),
     orderBy: jest.fn(),
     limit: jest.fn(),
+    setParameter: jest.fn(),
     getRawMany: jest.fn().mockResolvedValue(rows),
+    getRawOne: jest.fn().mockResolvedValue(rows[0]),
   };
   for (const method of [
     'select',
@@ -32,6 +34,7 @@ function queryBuilder(rows: object[]) {
     'andWhere',
     'orderBy',
     'limit',
+    'setParameter',
   ] as const) {
     builder[method].mockReturnValue(builder);
   }
@@ -48,6 +51,10 @@ describe('DashboardService', () => {
       .mockReturnValueOnce(queryBuilder(statusRows))
       .mockReturnValueOnce(queryBuilder(issueRows)),
   });
+  const messagesRepository = (stats: object[] = []) =>
+    ({
+      createQueryBuilder: jest.fn().mockReturnValue(queryBuilder(stats)),
+    }) as unknown as Repository<never>;
   const spacesRepository = () => ({ count: jest.fn().mockResolvedValue(0) });
 
   const actor = (overrides: Partial<AuthenticatedUser> = {}): AuthenticatedUser => ({
@@ -108,6 +115,7 @@ describe('DashboardService', () => {
       schools as Repository<School>,
       spaces as unknown as Repository<never>,
       sources as unknown as Repository<never>,
+      messagesRepository(),
     );
 
     const summary = await service.getSummary(actor(), new Date('2026-11-20T09:00:00.000Z'));
@@ -152,6 +160,7 @@ describe('DashboardService', () => {
       schools,
       spacesRepository() as unknown as Repository<never>,
       sourceBuilders as unknown as Repository<never>,
+      messagesRepository(),
     );
 
     const summary = await service.getSummary(
@@ -180,6 +189,7 @@ describe('DashboardService', () => {
       schools,
       spacesRepository() as unknown as Repository<never>,
       sourcesRepository() as unknown as Repository<never>,
+      messagesRepository(),
     );
 
     await expect(
@@ -204,6 +214,7 @@ describe('DashboardService', () => {
       schools,
       spacesRepository() as unknown as Repository<never>,
       sourcesRepository(),
+      messagesRepository(),
     );
 
     const content = await service.exportExcel(actor());
@@ -214,6 +225,7 @@ describe('DashboardService', () => {
       'Synthèse',
       'Inscriptions',
       'Documents',
+      'Assistant',
       'Établissements',
     ]);
     expect(workbook.getWorksheet('Synthèse')?.getCell('B6').value).toBe(1);
