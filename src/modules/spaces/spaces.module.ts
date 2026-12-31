@@ -9,12 +9,14 @@ import { DocumentSpace } from './entities/document-space.entity';
 import { SpacesController } from './spaces.controller';
 import { SpacesService } from './spaces.service';
 import { RagModule } from '../../rag/rag.module';
+import { NotificationsModule } from '../notifications/notifications.module';
 
 @Module({
   imports: [
     TypeOrmModule.forFeature([DocumentSpace, DocumentSource, DocumentGroup, School, User]),
     StorageModule,
     RagModule,
+    NotificationsModule,
   ],
   controllers: [SpacesController],
   providers: [SpacesService],

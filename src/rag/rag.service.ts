@@ -9,6 +9,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+// Résultat de l'analyse d'une photo (réalité augmentée).
+export type ScanHighlight = {
+  kind: 'date' | 'time' | 'contact';
+  text: string;
+  box: { x: number; y: number; w: number; h: number };
+};
+export type ScanAnalysis = {
+  text: string;
+  summary: string;
+  keyPoints: string[];
+  dates: string[];
+  answer: string | null;
+  image: { width: number; height: number };
+  highlights: ScanHighlight[];
+  model: string;
+};
+
 export type RagChatEvent =
   | { type: 'text'; delta: string }
   | { type: 'references'; references: unknown[] }
@@ -177,54 +194,35 @@ export class RagService {
     }
   }
 
-  // Recherche de passages (sans génération de réponse). Les identifiants d'espaces et de sources
-  // sont ceux que l'utilisateur a le droit de lire : le RAG ne cherche que dedans.
-  async search(params: {
-    query: string;
-    spaceIds: string[];
-    sourceIds: string[];
-    limit: number;
-  }): Promise<
-    {
-      chunk_id: number;
-      source_id: string;
-      space_id: string;
-      version: number;
-      title: string | null;
-      page: number | null;
-      text: string;
-      score: number;
-    }[]
-  > {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
+  // Lit une photo (OCR), la résume et repère dates, heures et contacts avec leur position.
+  async analyzeScan(
+    file: Express.Multer.File,
+    options: { question?: string; language?: string },
+  ): Promise<ScanAnalysis> {
+    const body = new FormData();
+    body.append('language', options.language === 'en' ? 'en' : 'fr');
+    if (options.question?.trim()) body.append('question', options.question.trim());
+    body.append('image', new Blob([new Uint8Array(file.buffer)], { type: file.mimetype }), file.originalname || 'scan.jpg');
+
+    const headers: Record<string, string> = {};
     if (this.ragApiKey) headers['X-RAG-API-Key'] = this.ragApiKey;
     let response: Response;
     try {
-      response = await fetch(`${this.ragUrl}/v1/rag/search`, {
+      response = await fetch(`${this.ragUrl}/v1/rag/ar/analyze`, {
         method: 'POST',
         headers,
-        body: JSON.stringify({
-          query: params.query,
-          space_ids: params.spaceIds,
-          source_ids: params.sourceIds,
-          limit: params.limit,
-        }),
-        signal: AbortSignal.timeout(20_000),
+        body,
+        signal: AbortSignal.timeout(60_000),
       });
     } catch (error) {
-      this.logger.warn(
-        `Recherche RAG impossible: ${error instanceof Error ? error.message : String(error)}`,
-      );
-      throw new ServiceUnavailableException('Le service de recherche est indisponible.');
+      this.logger.warn(`Analyse RAG indisponible: ${error instanceof Error ? error.message : String(error)}`);
+      throw new ServiceUnavailableException("Le service d'analyse est indisponible.");
     }
     if (!response.ok) {
-      this.logger.warn(`Recherche RAG refusée (${response.status}).`);
-      throw new ServiceUnavailableException('Le service de recherche est indisponible.');
+      this.logger.warn(`Analyse RAG refusée (${response.status}): ${await response.text()}`);
+      throw new ServiceUnavailableException("L'analyse de la photo a échoué.");
     }
-    const data: unknown = await response.json();
-    return Array.isArray(data) ? (data as Awaited<ReturnType<RagService['search']>>) : [];
+    return (await response.json()) as ScanAnalysis;
   }
 
   async ingest(params: {

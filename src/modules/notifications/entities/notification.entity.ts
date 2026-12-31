@@ -18,6 +18,10 @@ export const NOTIFICATION_KINDS = [
 ] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 
+// Sujet de la notification : sert aux réglages de l'application (document, synchronisation…).
+export const NOTIFICATION_CATEGORIES = ['general', 'document', 'account'] as const;
+export type NotificationCategory = (typeof NOTIFICATION_CATEGORIES)[number];
+
 @Entity('notifications')
 @Index('IDX_notifications_user_created', ['userId', 'createdAt'])
 export class Notification {
@@ -39,6 +43,9 @@ export class Notification {
 
   @Column({ type: 'text' })
   message!: string;
+
+  @Column({ type: 'varchar', length: 20, default: 'general' })
+  category!: NotificationCategory;
 
   @Column({ type: 'boolean', default: false })
   read!: boolean;

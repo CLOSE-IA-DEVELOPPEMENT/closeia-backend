@@ -4,7 +4,9 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
@@ -29,6 +31,7 @@ import {
 } from './entities/document-source.entity';
 import { DocumentSpace, SpacePrivacy } from './entities/document-space.entity';
 import { RagService } from '../../rag/rag.service';
+import { NotificationsService } from '../notifications/notifications.service';
 
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const ACCEPTED_TYPES = new Set([
@@ -41,6 +44,8 @@ const ACCEPTED_TYPES = new Set([
 
 @Injectable()
 export class SpacesService {
+  private readonly logger = new Logger(SpacesService.name);
+
   constructor(
     @InjectRepository(DocumentSpace)
     private readonly spaces: Repository<DocumentSpace>,
@@ -52,7 +57,25 @@ export class SpacesService {
     private readonly storage: StorageService,
     private readonly dataSource: DataSource,
     private readonly rag: RagService,
+    @Optional() private readonly notifications?: NotificationsService,
   ) {}
+
+  // Prévient la personne qui a envoyé le document que son traitement est terminé (ou a échoué).
+  private async notifyIndexed(userId: string, title: string, indexed: boolean): Promise<void> {
+    try {
+      await this.notifications?.createForUser(userId, {
+        kind: indexed ? 'success' : 'danger',
+        category: 'document',
+        push: true,
+        title: indexed ? 'Document prêt' : 'Échec du traitement',
+        message: indexed
+          ? `« ${title} » est prêt : vous pouvez poser vos questions dessus.`
+          : `« ${title} » n’a pas pu être traité. Réessayez ou importez une version plus lisible.`,
+      });
+    } catch (error) {
+      this.logger.warn(`Notification de traitement non créée : ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
 
   async listSchools(actor: AuthenticatedUser) {
     if (actor.roles.includes(RoleCode.PlatformAdmin)) {
@@ -400,7 +423,9 @@ export class SpacesService {
         file,
       });
       saved.status = indexed ? SourceStatus.AVAILABLE : SourceStatus.ERROR;
-      return await this.sources.save(saved);
+      const stored = await this.sources.save(saved);
+      void this.notifyIndexed(actor.id, saved.title, indexed);
+      return stored;
     } catch (error) {
       await this.storage.delete(storageKey);
       throw error;
@@ -475,6 +500,7 @@ export class SpacesService {
           file,
         });
         saved.status = indexed ? SourceStatus.AVAILABLE : SourceStatus.ERROR;
+        void this.notifyIndexed(actor.id, saved.title, indexed);
         return sourceRepo.save(saved);
       });
     } catch (error) {
