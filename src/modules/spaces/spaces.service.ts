@@ -4,6 +4,7 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -31,7 +32,10 @@ import {
 import { DocumentSpace, SpacePrivacy } from './entities/document-space.entity';
 import { AntivirusService } from '../../antivirus/antivirus.service';
 import { RagService, type RagIngestResult } from '../../rag/rag.service';
-import { NotificationsService } from '../notifications/notifications.service';
+import {
+  NotificationsService,
+  type NotificationInput,
+} from '../notifications/notifications.service';
 
 /** Au-delà, un traitement encore « en cours » a été interrompu (redémarrage du serveur). */
 const STUCK_AFTER_MS = 5 * 60_000;
@@ -60,6 +64,8 @@ const normalized = (name: string): string =>
 
 @Injectable()
 export class SpacesService {
+  private readonly logger = new Logger(SpacesService.name);
+
   constructor(
     @InjectRepository(DocumentSpace)
     private readonly spaces: Repository<DocumentSpace>,
@@ -371,7 +377,7 @@ export class SpacesService {
       await this.storage.delete(storageKey);
       throw error;
     }
-    await this.alertIfFailed(stored, space);
+    await this.announceResult(stored, space, actor.id);
     return stored;
   }
 
@@ -436,7 +442,7 @@ export class SpacesService {
       await this.storage.delete(storageKey);
       throw error;
     }
-    await this.alertIfFailed(stored, space);
+    await this.announceResult(stored, space, actor.id);
     return stored;
   }
 
@@ -509,14 +515,34 @@ export class SpacesService {
     source.statusDetail = result.indexed ? null : result.reason;
   }
 
-  private async alertIfFailed(source: DocumentSource, space: DocumentSpace): Promise<void> {
-    if (source.status !== SourceStatus.ERROR) return;
-    await this.notifications.notifyAdmins(space.schoolId, {
-      kind: 'danger',
-      title: 'Document en erreur',
-      message: `« ${source.title} » (espace ${space.name}) n’a pas pu être indexé. ${source.statusDetail ?? ''}`.trim(),
+  /**
+   * Prévient la personne qui a importé le document (portail et téléphone) ;
+   * en cas d'erreur, les autres administrateurs sont alertés aussi.
+   */
+  private async announceResult(
+    source: DocumentSource,
+    space: DocumentSpace,
+    uploaderId: string,
+  ): Promise<void> {
+    const failed = source.status === SourceStatus.ERROR;
+    const input: NotificationInput = {
+      kind: failed ? 'danger' : 'success',
+      category: 'document',
+      title: failed ? 'Document en erreur' : 'Document prêt',
+      message: failed
+        ? `« ${source.title} » (espace ${space.name}) n’a pas pu être indexé. ${source.statusDetail ?? ''}`.trim()
+        : `« ${source.title} » est prêt : vous pouvez poser vos questions dessus.`,
       link: `/spaces?space=${space.id}`,
-    });
+    };
+    try {
+      await this.notifications.createForUser(uploaderId, { ...input, push: true });
+    } catch (error) {
+      // Le document est déjà enregistré : une notification manquée ne doit pas faire échouer l'import.
+      this.logger.warn(
+        `Notification de traitement non créée : ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    if (failed) await this.notifications.notifyAdmins(space.schoolId, input, uploaderId);
   }
 
   async updateSource(

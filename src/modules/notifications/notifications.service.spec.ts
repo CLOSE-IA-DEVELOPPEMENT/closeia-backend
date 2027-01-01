@@ -2,6 +2,7 @@ import { NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Notification } from './entities/notification.entity';
+import { PushToken } from './entities/push-token.entity';
 import { NotificationsService } from './notifications.service';
 
 describe('NotificationsService', () => {
@@ -22,6 +23,10 @@ describe('NotificationsService', () => {
       providers: [
         NotificationsService,
         { provide: getRepositoryToken(Notification), useValue: repository },
+        {
+          provide: getRepositoryToken(PushToken),
+          useValue: { find: jest.fn(), upsert: jest.fn(), delete: jest.fn() },
+        },
       ],
     }).compile();
     service = module.get(NotificationsService);
@@ -35,6 +40,7 @@ describe('NotificationsService', () => {
         kind: 'success',
         title: 'Bienvenue',
         message: 'Compte créé',
+        category: 'general',
         createdAt,
         read: false,
       },
@@ -57,6 +63,7 @@ describe('NotificationsService', () => {
           title: 'Bienvenue',
           message: 'Compte créé',
           link: null,
+          category: 'general',
           createdAt,
           read: false,
         },

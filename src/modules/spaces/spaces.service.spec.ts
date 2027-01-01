@@ -72,7 +72,7 @@ describe('SpacesService access control', () => {
       deactivate: jest.fn().mockResolvedValue(true),
     };
     const antivirus = { assertClean: jest.fn() };
-    const notifications = { notifyAdmins: jest.fn() };
+    const notifications = { notifyAdmins: jest.fn(), createForUser: jest.fn() };
     const service = new SpacesService(
       spacesRepository as unknown as Repository<DocumentSpace>,
       sourcesRepository as unknown as Repository<DocumentSource>,
