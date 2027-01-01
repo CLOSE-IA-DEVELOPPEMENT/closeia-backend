@@ -61,6 +61,13 @@ export const AUDITED_ROUTES: Readonly<Record<string, AuditedRoute>> = {
   'DELETE /spaces/:spaceId/sources/:sourceId': { action: 'sources.delete', resourceType: 'source', idParam: 'sourceId' },
   'GET /spaces/:spaceId/sources/:sourceId/download': { action: 'sources.download', resourceType: 'source', idParam: 'sourceId' },
 
+  'POST /spaces/:spaceId/equipments': { action: 'equipments.create', resourceType: 'equipment' },
+  'PATCH /equipments/:id': { action: 'equipments.update', resourceType: 'equipment' },
+  'DELETE /equipments/:id': { action: 'equipments.delete', resourceType: 'equipment' },
+  'POST /interventions/:id/complete': { action: 'interventions.complete', resourceType: 'intervention' },
+  'POST /ar/places': { action: 'ar_places.create', resourceType: 'ar_place' },
+  'DELETE /ar/places/:id': { action: 'ar_places.delete', resourceType: 'ar_place' },
+
   'PATCH /admin/conversations/reports/:id': { action: 'reports.handle', resourceType: 'report' },
   'DELETE /admin/conversations/reports/:id': { action: 'reports.dismiss', resourceType: 'report' },
   'PUT /admin/ai-models/current': { action: 'ai_models.change', resourceType: 'ai_model' },

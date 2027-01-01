@@ -1,5 +1,5 @@
 import {
-  Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, UploadedFile, UseInterceptors,
+  Body, Controller, Delete, Get, Header, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, UploadedFile, UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Throttle } from '@nestjs/throttler';
@@ -38,6 +38,14 @@ export class ArController {
   @Permissions('spaces.write')
   createPlace(@Body() dto: CreatePlaceDto, @CurrentUser() actor: AuthenticatedUser) {
     return this.ar.createPlace(dto, actor);
+  }
+
+  // Étiquette à imprimer et à coller devant le lieu.
+  @Get('places/:id/qr')
+  @Permissions('spaces.write')
+  @Header('Content-Type', 'image/svg+xml')
+  placeQr(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() actor: AuthenticatedUser) {
+    return this.ar.placeQr(id, actor);
   }
 
   @Delete('places/:id')

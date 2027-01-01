@@ -86,6 +86,24 @@ it does not display placeholder document, conversation, or activity metrics.
 - `GET /api/audit/integrity` (platform administrators) checks the whole chain and returns the
   first suspicious entry. It cannot detect the removal of the most recent entries.
 
+## AR assistance
+
+- An equipment is a real object (machine, panel…) attached to a document space, with linked
+  documents and ordered steps (`title`, `instruction`, optional `warning` and proof page).
+- `GET|POST /api/spaces/:spaceId/equipments`, `GET|PATCH|DELETE /api/equipments/:id`. Writing
+  requires `spaces.write`. Users only see the documents and proofs they are allowed to read.
+- `GET /api/equipments/:id/qr` returns the SVG QR code to print. It contains
+  `closeia:equipment:<id>`; access is still checked when the mobile app opens it.
+- `POST /api/equipments/:id/assist` (`chat.use`) takes a `stepId`, a `question`, or both, and
+  returns `{ status, answer, references }`. The RAG only searches the linked documents the user
+  can read; references have the same shape as in the chat.
+- Interventions record a user's visit: `POST /api/equipments/:id/interventions` starts one or
+  resumes the open one, then `POST /api/interventions/:id/steps/:stepId/confirm`, `/photos`
+  (JPEG or PNG, 10 MB, 10 photos) and `/complete` (optional `note`). A completed one is final.
+- `GET /api/interventions` lists the user's own history. With `equipmentId`, users who have
+  `spaces.write` see everyone's interventions on that equipment.
+- Run `npm run migration:run` before deploying (`equipments`, `equipment_interventions`).
+
 ## Account settings
 
 - `GET /api/auth/me` returns the authenticated user's profile, assigned roles,

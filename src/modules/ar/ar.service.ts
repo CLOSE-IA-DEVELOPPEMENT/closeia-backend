@@ -1,10 +1,14 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import { toString as qrToString } from 'qrcode';
 import { Repository } from 'typeorm';
 import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { RagService, type ScanAnalysis } from '../../rag/rag.service';
 import { CreatePlaceDto } from './dto/create-place.dto';
 import { ArPlace } from './entities/ar-place.entity';
+
+/** Contenu des QR codes de lieu ; l’application mobile reconnaît ce préfixe. */
+export const PLACE_QR_PREFIX = 'closeia://place/';
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
@@ -51,9 +55,27 @@ export class ArService {
     );
   }
 
+  async placeQr(id: string, actor: AuthenticatedUser): Promise<string> {
+    const place = await this.findOwnPlace(id, actor);
+    return qrToString(PLACE_QR_PREFIX + encodeURIComponent(place.code), {
+      type: 'svg',
+      errorCorrectionLevel: 'M',
+      margin: 4,
+      width: 512,
+    });
+  }
+
   async removePlace(id: string, actor: AuthenticatedUser): Promise<void> {
-    const place = await this.places.findOneBy({ id, schoolId: actor.schoolId ?? undefined });
+    const place = await this.findOwnPlace(id, actor);
+    await this.places.delete({ id: place.id });
+  }
+
+  // Sans établissement, TypeORM ignorerait le filtre et renverrait le lieu d'une autre école.
+  private async findOwnPlace(id: string, actor: AuthenticatedUser): Promise<ArPlace> {
+    const place = actor.schoolId
+      ? await this.places.findOneBy({ id, schoolId: actor.schoolId })
+      : null;
     if (!place) throw new NotFoundException('Lieu introuvable.');
-    await this.places.delete({ id });
+    return place;
   }
 }
