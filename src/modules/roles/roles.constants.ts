@@ -64,6 +64,16 @@ export interface DefaultRoleDefinition {
   documentScopes: readonly DocumentScope[];
 }
 
+/**
+ * Cahier des charges, 4.7 : documents publiés pour son école ou son groupe.
+ * Une source attribuée à des groupes reste réservée à leurs membres, même dans un espace « École ».
+ */
+const SCHOOL_MEMBER_SCOPES: readonly DocumentScope[] = [
+  DocumentScope.School,
+  DocumentScope.AssignedSpaces,
+  DocumentScope.OwnDocuments,
+];
+
 export const DEFAULT_ROLES: DefaultRoleDefinition[] = [
   {
     code: RoleCode.PlatformAdmin,
@@ -111,25 +121,30 @@ export const DEFAULT_ROLES: DefaultRoleDefinition[] = [
       Permission.SpacesRead,
       Permission.ChatUse,
     ],
-    documentScopes: [DocumentScope.AssignedSpaces, DocumentScope.OwnDocuments],
+    documentScopes: SCHOOL_MEMBER_SCOPES,
   },
   {
     code: RoleCode.Student,
-    name: 'Élève',
-    description: 'Élève ou étudiant d’un établissement.',
+    name: 'Étudiant',
+    description: 'Étudiant d’un établissement.',
     permissions: [
       Permission.DocumentsRead,
       Permission.SpacesRead,
       Permission.ChatUse,
     ],
-    documentScopes: [DocumentScope.AssignedSpaces, DocumentScope.OwnDocuments],
+    documentScopes: SCHOOL_MEMBER_SCOPES,
   },
   {
     code: RoleCode.Guest,
     name: 'Invité',
     description:
       'Compte valide sans aucun droit documentaire tant qu’un administrateur ne lui en donne pas.',
-    permissions: [],
-    documentScopes: [],
+    permissions: [
+      Permission.DocumentsRead,
+      Permission.SpacesRead,
+      Permission.ChatUse,
+    ],
+    // Uniquement les documents partagés explicitement avec lui, son groupe ou son rôle.
+    documentScopes: [DocumentScope.AssignedSpaces],
   },
 ];

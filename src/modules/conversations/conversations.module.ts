@@ -1,6 +1,8 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { RagModule } from '../../rag/rag.module';
+import { AiModelsModule } from '../ai-models/ai-models.module';
+import { NotificationsModule } from '../notifications/notifications.module';
 import { SpacesModule } from '../spaces/spaces.module';
 import { ConversationMessage } from './entities/conversation-message.entity';
 import { Conversation } from './entities/conversation.entity';
@@ -14,6 +16,8 @@ import { ReportedMessagesController } from './reported-messages.controller';
     TypeOrmModule.forFeature([Conversation, ConversationMessage]),
     SpacesModule,
     RagModule,
+    AiModelsModule,
+    NotificationsModule,
   ],
   controllers: [
     ConversationsController,

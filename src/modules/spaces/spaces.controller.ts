@@ -1,5 +1,5 @@
 import {
-  Body, Controller, Delete, Get, Param, ParseIntPipe, ParseUUIDPipe, Patch, Post, Query,
+  Body, Controller, Delete, Get, HttpCode, Param, ParseIntPipe, ParseUUIDPipe, Patch, Post, Query,
   UploadedFile, UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -22,6 +22,16 @@ export class SpacesController {
   @Get('schools')
   listSchools(@CurrentUser() actor: AuthenticatedUser) {
     return this.spaces.listSchools(actor);
+  }
+
+  /** Classes et rôles proposés comme destinataires d'une source. */
+  @Get('audience')
+  @Permissions('spaces.write')
+  audience(
+    @Query('schoolId', new ParseUUIDPipe({ optional: true })) schoolId: string | undefined,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.spaces.audience(schoolId, actor);
   }
 
   @Get()
@@ -75,6 +85,18 @@ export class SpacesController {
     @CurrentUser() actor: AuthenticatedUser,
   ) {
     return this.spaces.replace(spaceId, sourceId, file, dto, actor);
+  }
+
+  /** Relance l'indexation d'un document en erreur. */
+  @Post(':spaceId/sources/:sourceId/retry')
+  @Permissions('spaces.write')
+  @HttpCode(200)
+  retrySource(
+    @Param('spaceId', ParseUUIDPipe) spaceId: string,
+    @Param('sourceId', ParseUUIDPipe) sourceId: string,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.spaces.retrySource(spaceId, sourceId, actor);
   }
 
   @Patch(':spaceId/sources/:sourceId')

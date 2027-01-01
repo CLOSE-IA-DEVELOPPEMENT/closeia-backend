@@ -1,4 +1,5 @@
 import {
+  Body,
   Controller,
   Delete,
   Get,
@@ -6,6 +7,7 @@ import {
   HttpStatus,
   Param,
   ParseUUIDPipe,
+  Patch,
   Query,
 } from '@nestjs/common';
 import {
@@ -14,6 +16,7 @@ import {
 } from '../../common/decorators/current-user.decorator';
 import { Permissions } from '../../common/decorators/permissions.decorator';
 import { ConversationsService } from './conversations.service';
+import { HandleReportDto } from './dto/handle-report.dto';
 import { ReportedMessagesQueryDto } from './dto/reported-messages-query.dto';
 
 @Controller('admin/conversations')
@@ -27,6 +30,17 @@ export class ReportedMessagesController {
     @Query() query: ReportedMessagesQueryDto,
   ) {
     return this.conversations.listReportedMessages(actor, query);
+  }
+
+  @Patch('reports/:id')
+  @Permissions('conversations.write')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async handleReport(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: HandleReportDto,
+    @CurrentUser() actor: AuthenticatedUser,
+  ): Promise<void> {
+    await this.conversations.handleReport(id, actor, dto);
   }
 
   @Delete('reports/:id')

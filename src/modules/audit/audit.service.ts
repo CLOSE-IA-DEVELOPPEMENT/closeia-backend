@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { BadRequestException, ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import ExcelJS from 'exceljs';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, IsNull, MoreThan, Not, Repository } from 'typeorm';
 import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { RoleCode } from '../roles/roles.constants';
 import { School } from '../schools/entities/school.entity';
 import { User } from '../users/entities/user.entity';
+import { AUDIT_ACTION_LABELS } from './audit-labels';
 import { signAuditLog } from './audit-signature';
 import type { QueryAuditDto } from './dto/query-audit.dto';
 import { AuditLog, type AuditOutcome } from './entities/audit-log.entity';
@@ -28,6 +30,10 @@ export interface AuditIntegrity {
 }
 
 const VERIFY_BATCH = 1000;
+const MAX_EXPORT_ROWS = 5000;
+
+/** Excel ne connaît pas les fuseaux : on écrit l'heure du Cameroun (UTC+1 toute l'année). */
+const toCameroonTime = (date: Date): Date => new Date(date.getTime() + 3_600_000);
 
 interface AuditRow {
   id: string;
@@ -148,6 +154,49 @@ export class AuditService {
       };
       await manager.insert(AuditLog, { ...log, hash: signAuditLog(log, secret) });
     });
+  }
+
+  /** Fichier Excel des traces visibles à l'écran, avec les mêmes filtres et le même périmètre. */
+  async exportExcel(actor: AuthenticatedUser, options: QueryAuditDto): Promise<Buffer> {
+    const { items, meta } = await this.findAll(actor, {
+      ...options,
+      page: 1,
+      limit: MAX_EXPORT_ROWS,
+    });
+    const workbook = new ExcelJS.Workbook();
+    workbook.creator = 'CloseIA';
+    const sheet = workbook.addWorksheet('Journal d’audit');
+    sheet.columns = [
+      { header: 'Date', key: 'date', width: 20, style: { numFmt: 'dd/mm/yyyy hh:mm:ss' } },
+      { header: 'Action', key: 'action', width: 38 },
+      { header: 'Résultat', key: 'outcome', width: 12 },
+      { header: 'Auteur', key: 'actor', width: 28 },
+      { header: 'E-mail', key: 'email', width: 34 },
+      { header: 'Ressource', key: 'resource', width: 36 },
+      { header: 'Établissement', key: 'school', width: 30 },
+      { header: 'Adresse IP', key: 'ip', width: 18 },
+    ];
+    sheet.addRows(
+      items.map((log) => ({
+        date: toCameroonTime(new Date(log.createdAt)),
+        action: AUDIT_ACTION_LABELS[log.action] ?? log.action,
+        outcome: log.outcome === 'SUCCESS' ? 'Réussie' : 'Échouée',
+        actor: log.actor?.fullName ?? 'Non identifié',
+        email: log.actor?.email ?? '',
+        resource: log.resourceLabel ?? log.resourceId ?? '',
+        school: log.school?.name ?? '',
+        ip: log.ip ?? '',
+      })),
+    );
+    if (meta.total > items.length) {
+      sheet.addRow({
+        action: `Fichier limité aux ${items.length} traces les plus récentes sur ${meta.total}. Réduisez la période pour avoir les autres.`,
+      });
+    }
+    sheet.getRow(1).font = { bold: true };
+    sheet.views = [{ state: 'frozen', ySplit: 1 }];
+    sheet.autoFilter = 'A1:H1';
+    return Buffer.from(await workbook.xlsx.writeBuffer());
   }
 
   async findAll(actor: AuthenticatedUser, options: QueryAuditDto) {

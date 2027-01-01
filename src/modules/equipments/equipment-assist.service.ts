@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { RagService } from '../../rag/rag.service';
+import { AiModelsService } from '../ai-models/ai-models.service';
 import { CHAT_LANGUAGE_NAMES, insufficientAnswer } from '../conversations/chat-languages';
 import { type DocumentSource, SourceStatus } from '../spaces/entities/document-source.entity';
 import type { AssistEquipmentDto } from './dto/assist-equipment.dto';
@@ -36,6 +37,7 @@ export class EquipmentAssistService {
   constructor(
     private readonly equipments: EquipmentsService,
     private readonly rag: RagService,
+    private readonly aiModels: AiModelsService,
   ) {}
 
   /** Répond à partir des seuls documents de l'équipement que l'utilisateur peut lire. */
@@ -66,6 +68,7 @@ export class EquipmentAssistService {
     // Sans ce test, une liste vide laisserait le RAG chercher dans tout l'espace.
     if (linked.length === 0) return insufficient;
 
+    const model = await this.aiModels.modelForChat();
     let answer = '';
     let references: AssistReference[] = [];
     for await (const event of this.rag.streamChat({
@@ -83,6 +86,7 @@ export class EquipmentAssistService {
       ...(dto.language
         ? { language: { code: dto.language, name: CHAT_LANGUAGE_NAMES[dto.language] } }
         : {}),
+      ...(model ? { model } : {}),
       signal,
     })) {
       if (event.type === 'text') answer += event.delta;

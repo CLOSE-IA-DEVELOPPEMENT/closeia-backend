@@ -17,7 +17,16 @@ export class UpdateUserDto {
   @MaxLength(100)
   lastName?: string;
 
-  /** Obligatoire pour un élève, refusée pour les autres rôles. */
+  /** Obligatoire pour un étudiant, refusé pour les autres rôles. Unique dans l'établissement. */
+  @IsOptional()
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.trim().toUpperCase() : value,
+  )
+  @IsString()
+  @MaxLength(30)
+  matricule?: string;
+
+  /** Obligatoire pour un étudiant, refusée pour les autres rôles. */
   @IsOptional()
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()

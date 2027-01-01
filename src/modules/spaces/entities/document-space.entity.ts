@@ -1,8 +1,9 @@
 import {
-  Column, CreateDateColumn, Entity, Index, JoinColumn, ManyToOne,
+  Column, CreateDateColumn, Entity, Index, JoinColumn, JoinTable, ManyToMany, ManyToOne,
   OneToMany, PrimaryGeneratedColumn, UpdateDateColumn,
 } from 'typeorm';
 import type { Relation } from 'typeorm';
+import { DocumentGroup } from '../../groups/entities/document-group.entity';
 import { School } from '../../schools/entities/school.entity';
 import { User } from '../../users/entities/user.entity';
 import { DocumentSource } from './document-source.entity';
@@ -33,6 +34,14 @@ export class DocumentSpace {
   @ManyToOne(() => User, { onDelete: 'RESTRICT' })
   @JoinColumn({ name: 'createdBy' })
   creator!: Relation<User>;
+  /** Groupes propriétaires, quand privacy = GROUPS : leurs membres voient l'espace. */
+  @ManyToMany(() => DocumentGroup)
+  @JoinTable({
+    name: 'document_space_groups',
+    joinColumn: { name: 'spaceId', referencedColumnName: 'id' },
+    inverseJoinColumn: { name: 'groupId', referencedColumnName: 'id' },
+  })
+  groups!: Relation<DocumentGroup>[];
   @Column({ type: 'timestamptz', nullable: true }) deletedAt!: Date | null;
   @OneToMany(() => DocumentSource, (source) => source.space)
   sources!: Relation<DocumentSource>[];

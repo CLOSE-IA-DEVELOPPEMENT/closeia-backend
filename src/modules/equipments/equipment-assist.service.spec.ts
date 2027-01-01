@@ -1,6 +1,7 @@
 import { NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import type { RagChatEvent, RagService } from '../../rag/rag.service';
+import type { AiModelsService } from '../ai-models/ai-models.service';
 import { EquipmentAssistService } from './equipment-assist.service';
 import type { EquipmentsService } from './equipments.service';
 
@@ -26,6 +27,7 @@ function setup(events: RagChatEvent[], sources = [source('manual'), source('othe
   const service = new EquipmentAssistService(
     { findReadable: jest.fn().mockResolvedValue({ equipment, sources }) } as unknown as EquipmentsService,
     { streamChat } as unknown as RagService,
+    { modelForChat: jest.fn().mockResolvedValue('chosen-model') } as unknown as AiModelsService,
   );
   return { service, streamChat };
 }
@@ -41,7 +43,7 @@ describe('EquipmentAssistService', () => {
     const result = await service.assist('eq', { stepId: 's1', language: 'en' }, actor, signal);
     const params = streamChat.mock.calls[0][0];
     expect(params).toMatchObject({
-      sourceIds: ['manual'], spaceIds: ['space'], language: { code: 'en' },
+      sourceIds: ['manual'], spaceIds: ['space'], language: { code: 'en' }, model: 'chosen-model',
     });
     expect(params.question).toContain('Appuyer sur le bouton.');
     expect(result).toMatchObject({ status: 'done', answer: 'Appuyez ici.' });

@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   ParseUUIDPipe,
@@ -40,5 +41,11 @@ export class RolesManagementController {
     @CurrentUser() actor: AuthenticatedUser,
   ) {
     return this.roles.update(id, dto, actor);
+  }
+
+  @Delete(':id')
+  @Permissions('roles.write')
+  remove(@Param('id', ParseUUIDPipe) id: string) {
+    return this.roles.remove(id);
   }
 }

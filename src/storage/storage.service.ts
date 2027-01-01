@@ -61,7 +61,15 @@ export class StorageService {
     );
   }
 
+  async download(key: string): Promise<Buffer> {
+    const { Body } = await this.s3Client.send(
+      new GetObjectCommand({ Bucket: this.bucketName, Key: key }),
+    );
+    if (!Body) throw new Error(`Fichier vide ou absent : ${key}`);
+    return Buffer.from(await Body.transformToByteArray());
+  }
+
   async delete(key: string): Promise<void> {
     await this.s3Client.send(new DeleteObjectCommand({ Bucket: this.bucketName, Key: key }));
   }
-}
+}

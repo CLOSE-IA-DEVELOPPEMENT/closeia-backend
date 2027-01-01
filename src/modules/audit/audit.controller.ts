@@ -1,4 +1,4 @@
-import { Controller, Get, Query } from '@nestjs/common';
+import { Controller, Get, Query, StreamableFile } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import {
   CurrentUser,
@@ -20,6 +20,17 @@ export class AuditController {
   @Get()
   findAll(@CurrentUser() actor: AuthenticatedUser, @Query() query: QueryAuditDto) {
     return this.audit.findAll(actor, query);
+  }
+
+  @Get('export')
+  async export(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Query() query: QueryAuditDto,
+  ): Promise<StreamableFile> {
+    return new StreamableFile(await this.audit.exportExcel(actor, query), {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      disposition: 'attachment; filename="journal-audit-closeia.xlsx"',
+    });
   }
 
   @Get('integrity')

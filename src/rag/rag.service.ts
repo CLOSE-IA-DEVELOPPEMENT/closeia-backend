@@ -9,6 +9,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+// Résultat de l'analyse d'une photo (réalité augmentée).
+export type ScanHighlight = {
+  kind: 'date' | 'time' | 'contact';
+  text: string;
+  box: { x: number; y: number; w: number; h: number };
+};
+export type ScanAnalysis = {
+  text: string;
+  summary: string;
+  keyPoints: string[];
+  dates: string[];
+  answer: string | null;
+  image: { width: number; height: number };
+  highlights: ScanHighlight[];
+  model: string;
+};
+
 export type RagChatEvent =
   | { type: 'text'; delta: string }
   | { type: 'references'; references: unknown[] }
@@ -20,8 +37,30 @@ export type RagChatEvent =
       // Identifiants des deux messages enregistrés (question, réponse) : ajoutés par ConversationsService.
       messageId?: string;
       userMessageId?: string;
+      // Consommation annoncée par le fournisseur, réservée aux statistiques.
+      inputTokens?: number;
+      outputTokens?: number;
     }
   | { type: 'error'; code?: string; message: string };
+
+export type RagIngestResult = { indexed: true } | { indexed: false; reason: string };
+
+/** Raison lisible par un administrateur ; le détail technique reste dans les journaux. */
+function ingestFailureReason(status: number): string {
+  if (status === 422) {
+    return 'Aucun texte lisible n’a été trouvé dans ce document. Vérifiez qu’il n’est ni vide, ni protégé, ni trop flou.';
+  }
+  if (status === 413 || status === 415) {
+    return 'Le format ou la taille de ce fichier n’est pas accepté.';
+  }
+  return INGEST_UNAVAILABLE;
+}
+
+const INGEST_UNAVAILABLE =
+  'Le service d’indexation n’a pas répondu. Réessayez dans quelques minutes.';
+
+const tokenCount = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined;
 
 @Injectable()
 export class RagService {
@@ -44,6 +83,8 @@ export class RagService {
     history: { role: 'user' | 'assistant'; content: string }[];
     // Langue imposée pour la réponse (ex. « fr » et « French »). Absente : langue de la question.
     language?: { code: string; name: string };
+    // Modèle choisi par l'administrateur. Absent : modèle par défaut du RAG.
+    model?: string;
     signal: AbortSignal;
   }): AsyncGenerator<RagChatEvent> {
     const headers: Record<string, string> = {
@@ -63,6 +104,7 @@ export class RagService {
           source_ids: params.sourceIds,
           conversation_id: params.conversationId,
           history: params.history,
+          ...(params.model ? { model: params.model } : {}),
           ...(params.language
             ? {
                 language: params.language.code,
@@ -129,6 +171,8 @@ export class RagService {
           provider:
             typeof payload.provider === 'string' ? payload.provider : undefined,
           model: typeof payload.model === 'string' ? payload.model : undefined,
+          inputTokens: tokenCount(payload.input_tokens),
+          outputTokens: tokenCount(payload.output_tokens),
         };
       }
       if (name === 'error' && isRecord(payload)) {
@@ -227,13 +271,44 @@ export class RagService {
     return Array.isArray(data) ? (data as Awaited<ReturnType<RagService['search']>>) : [];
   }
 
+  // Lit une photo (OCR), la résume et repère dates, heures et contacts avec leur position.
+  async analyzeScan(
+    file: Express.Multer.File,
+    options: { question?: string; language?: string },
+  ): Promise<ScanAnalysis> {
+    const body = new FormData();
+    body.append('language', options.language === 'en' ? 'en' : 'fr');
+    if (options.question?.trim()) body.append('question', options.question.trim());
+    body.append('image', new Blob([new Uint8Array(file.buffer)], { type: file.mimetype }), file.originalname || 'scan.jpg');
+
+    const headers: Record<string, string> = {};
+    if (this.ragApiKey) headers['X-RAG-API-Key'] = this.ragApiKey;
+    let response: Response;
+    try {
+      response = await fetch(`${this.ragUrl}/v1/rag/ar/analyze`, {
+        method: 'POST',
+        headers,
+        body,
+        signal: AbortSignal.timeout(60_000),
+      });
+    } catch (error) {
+      this.logger.warn(`Analyse RAG indisponible: ${error instanceof Error ? error.message : String(error)}`);
+      throw new ServiceUnavailableException("Le service d'analyse est indisponible.");
+    }
+    if (!response.ok) {
+      this.logger.warn(`Analyse RAG refusée (${response.status}): ${await response.text()}`);
+      throw new ServiceUnavailableException("L'analyse de la photo a échoué.");
+    }
+    return (await response.json()) as ScanAnalysis;
+  }
+
   async ingest(params: {
     spaceId: string;
     sourceId: string;
     version: number;
     title?: string;
-    file: Express.Multer.File;
-  }): Promise<boolean> {
+    file: Pick<Express.Multer.File, 'buffer' | 'mimetype' | 'originalname'>;
+  }): Promise<RagIngestResult> {
     try {
       const body = new FormData();
       body.append('space_id', params.spaceId);
@@ -261,18 +336,18 @@ export class RagService {
         this.logger.warn(
           `Ingestion RAG échouée (${response.status}): ${detail}`,
         );
-        return false;
+        return { indexed: false, reason: ingestFailureReason(response.status) };
       }
 
       this.logger.log(
         `Source ${params.sourceId} indexée dans l’espace ${params.spaceId} par le RAG.`,
       );
-      return true;
+      return { indexed: true };
     } catch (error) {
       this.logger.warn(
         `Service RAG indisponible: ${error instanceof Error ? error.message : String(error)}`,
       );
-      return false;
+      return { indexed: false, reason: INGEST_UNAVAILABLE };
     }
   }
 

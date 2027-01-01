@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import ExcelJS from 'exceljs';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, QueryFailedError, Repository } from 'typeorm';
+import { In, Not, QueryFailedError, Repository } from 'typeorm';
 import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { RoleCode } from '../roles/roles.constants';
 import { School } from '../schools/entities/school.entity';
@@ -111,13 +111,16 @@ export class GroupsService {
     const group = await this.findScoped(id, actor);
     return this.users
       .createQueryBuilder('user')
-      .where('user.schoolId = :schoolId', { schoolId: group.schoolId })
-      .andWhere('user.status = :status', { status: UserStatus.ACTIVE })
+      .where(
+        '(user.schoolId = :schoolId OR EXISTS (SELECT 1 FROM role_assignments ra WHERE ra."userId" = user.id AND ra."schoolId" = :schoolId))',
+        { schoolId: group.schoolId },
+      )
+      .andWhere('user.status != :suspended', { suspended: UserStatus.SUSPENDED })
       .andWhere(
         'NOT EXISTS (SELECT 1 FROM document_group_members membership WHERE membership."groupId" = :groupId AND membership."userId" = user.id)',
         { groupId: group.id },
       )
-      .select(['user.id', 'user.email', 'user.firstName', 'user.lastName'])
+      .select(['user.id', 'user.email', 'user.firstName', 'user.lastName', 'user.status'])
       .orderBy('user.lastName', 'ASC')
       .addOrderBy('user.firstName', 'ASC')
       .getMany();
@@ -126,8 +129,12 @@ export class GroupsService {
   async addMember(id: string, userId: string, actor: AuthenticatedUser) {
     const group = await this.findScoped(id, actor);
     const user = await this.users.findOneBy({ id: userId });
-    if (!user || user.schoolId !== group.schoolId || user.status !== UserStatus.ACTIVE) {
-      throw new BadRequestException('L’utilisateur doit être actif et rattaché au même établissement.');
+    if (
+      !user ||
+      user.status === UserStatus.SUSPENDED ||
+      !(await this.worksIn(user, group.schoolId))
+    ) {
+      throw new BadRequestException('L’utilisateur ne doit pas être suspendu et doit être rattaché au même établissement.');
     }
     const members = await this.members(id, actor);
     if (members.some((member) => member.id === userId)) {
@@ -227,11 +234,14 @@ export class GroupsService {
     const emails = [...rowsByEmail.keys()];
     const eligibleUsers = emails.length
       ? await this.users.find({
-          where: {
+          where: [
+            { schoolId: group.schoolId },
+            { assignments: { schoolId: group.schoolId } },
+          ].map((school) => ({
             email: In(emails),
-            schoolId: group.schoolId,
-            status: UserStatus.ACTIVE,
-          },
+            status: Not(UserStatus.SUSPENDED),
+            ...school,
+          })),
           select: { id: true, email: true },
         })
       : [];
@@ -242,7 +252,7 @@ export class GroupsService {
         issues.push({
           row,
           email,
-          reason: 'Compte actif introuvable dans cet établissement. Aucun compte n’a été créé.',
+          reason: 'Compte introuvable ou suspendu dans cet établissement. Aucun compte n’a été créé.',
         });
       }
     }
@@ -278,6 +288,62 @@ export class GroupsService {
     const user = await this.users.findOneBy({ id: userId });
     if (!user) throw new NotFoundException('Utilisateur introuvable.');
     await this.groups.createQueryBuilder().relation(DocumentGroup, 'members').of(group).remove(user);
+  }
+
+  /** Remplace les groupes d'un utilisateur dans une école (page Affectations). */
+  async setUserGroups(
+    userId: string,
+    groupIds: string[],
+    actor: AuthenticatedUser,
+    requestedSchoolId?: string,
+  ) {
+    const user = await this.users.findOne({
+      where: { id: userId },
+      relations: { groups: true },
+    });
+    const schoolId = requestedSchoolId ?? user?.schoolId ?? null;
+    if (
+      !user ||
+      (!actor.roles.includes(RoleCode.PlatformAdmin) && schoolId !== actor.schoolId) ||
+      (schoolId && !(await this.worksIn(user, schoolId)))
+    ) {
+      throw new NotFoundException('Utilisateur introuvable.');
+    }
+    if (user.status === UserStatus.SUSPENDED) {
+      throw new BadRequestException('Réactivez ce compte avant de modifier ses groupes.');
+    }
+    const ids = [...new Set(groupIds)];
+    const wanted = ids.length
+      ? await this.groups.findBy({ id: In(ids), isActive: true, schoolId: schoolId ?? undefined })
+      : [];
+    if (!schoolId || wanted.length !== ids.length) {
+      throw new BadRequestException(
+        'Chaque groupe sélectionné doit appartenir au même établissement.',
+      );
+    }
+    // Les groupes désactivés et ceux des autres écoles ne changent pas.
+    const current = user.groups
+      .filter((group) => group.isActive && group.schoolId === schoolId)
+      .map((group) => group.id);
+    await this.users
+      .createQueryBuilder()
+      .relation(User, 'groups')
+      .of(userId)
+      .addAndRemove(
+        ids.filter((id) => !current.includes(id)),
+        current.filter((id) => !ids.includes(id)),
+      );
+    return wanted
+      .map(({ id, name }) => ({ id, name }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+  }
+
+  /** École de son compte, ou école où un rôle lui a été attribué. */
+  private async worksIn(user: User, schoolId: string): Promise<boolean> {
+    return (
+      user.schoolId === schoolId ||
+      this.users.existsBy({ id: user.id, assignments: { schoolId } })
+    );
   }
 
   async findScoped(id: string, actor: AuthenticatedUser): Promise<DocumentGroup> {

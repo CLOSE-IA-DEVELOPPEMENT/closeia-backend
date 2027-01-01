@@ -60,6 +60,16 @@ export class ConversationMessage {
   @Column({ type: 'varchar', length: 120, nullable: true })
   modelName!: string | null;
 
+  // Mesures de la réponse, pour le tableau de bord. Absentes des anciens messages.
+  @Column({ type: 'int', nullable: true })
+  responseMs!: number | null;
+
+  @Column({ type: 'int', nullable: true })
+  inputTokens!: number | null;
+
+  @Column({ type: 'int', nullable: true })
+  outputTokens!: number | null;
+
   @Column({ type: 'jsonb', default: () => "'[]'::jsonb" })
   references!: ChatReference[];
 
@@ -75,6 +85,23 @@ export class ConversationMessage {
 
   @Column({ type: 'varchar', length: 300, nullable: true })
   reportComment!: string | null;
+
+  // Traitement par l'administration : cause retenue, réponse à l'étudiant, qui et quand.
+  @Column({ type: 'varchar', length: 20, nullable: true })
+  reportCause!: string | null;
+
+  @Column({ type: 'varchar', length: 1000, nullable: true })
+  reportReply!: string | null;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  reportHandledAt!: Date | null;
+
+  @Column({ type: 'uuid', nullable: true })
+  reportHandledBy!: string | null;
+
+  // Retiré par l'étudiant de « Mes signalements » ; toujours visible par l'administration.
+  @Column({ type: 'timestamptz', nullable: true })
+  reportHiddenAt!: Date | null;
 
   // Identifiant d'une question envoyée par le téléphone (évite un doublon si elle est renvoyée).
   @Column({ type: 'varchar', length: 64, nullable: true })
