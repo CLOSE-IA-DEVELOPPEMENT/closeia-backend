@@ -37,8 +37,30 @@ export type RagChatEvent =
       // Identifiants des deux messages enregistrés (question, réponse) : ajoutés par ConversationsService.
       messageId?: string;
       userMessageId?: string;
+      // Consommation annoncée par le fournisseur, réservée aux statistiques.
+      inputTokens?: number;
+      outputTokens?: number;
     }
   | { type: 'error'; code?: string; message: string };
+
+export type RagIngestResult = { indexed: true } | { indexed: false; reason: string };
+
+/** Raison lisible par un administrateur ; le détail technique reste dans les journaux. */
+function ingestFailureReason(status: number): string {
+  if (status === 422) {
+    return 'Aucun texte lisible n’a été trouvé dans ce document. Vérifiez qu’il n’est ni vide, ni protégé, ni trop flou.';
+  }
+  if (status === 413 || status === 415) {
+    return 'Le format ou la taille de ce fichier n’est pas accepté.';
+  }
+  return INGEST_UNAVAILABLE;
+}
+
+const INGEST_UNAVAILABLE =
+  'Le service d’indexation n’a pas répondu. Réessayez dans quelques minutes.';
+
+const tokenCount = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined;
 
 @Injectable()
 export class RagService {
@@ -61,6 +83,8 @@ export class RagService {
     history: { role: 'user' | 'assistant'; content: string }[];
     // Langue imposée pour la réponse (ex. « fr » et « French »). Absente : langue de la question.
     language?: { code: string; name: string };
+    // Modèle choisi par l'administrateur. Absent : modèle par défaut du RAG.
+    model?: string;
     signal: AbortSignal;
   }): AsyncGenerator<RagChatEvent> {
     const headers: Record<string, string> = {
@@ -80,6 +104,7 @@ export class RagService {
           source_ids: params.sourceIds,
           conversation_id: params.conversationId,
           history: params.history,
+          ...(params.model ? { model: params.model } : {}),
           ...(params.language
             ? {
                 language: params.language.code,
@@ -146,6 +171,8 @@ export class RagService {
           provider:
             typeof payload.provider === 'string' ? payload.provider : undefined,
           model: typeof payload.model === 'string' ? payload.model : undefined,
+          inputTokens: tokenCount(payload.input_tokens),
+          outputTokens: tokenCount(payload.output_tokens),
         };
       }
       if (name === 'error' && isRecord(payload)) {
@@ -194,6 +221,56 @@ export class RagService {
     }
   }
 
+  // Recherche de passages (sans génération de réponse). Les identifiants d'espaces et de sources
+  // sont ceux que l'utilisateur a le droit de lire : le RAG ne cherche que dedans.
+  async search(params: {
+    query: string;
+    spaceIds: string[];
+    sourceIds: string[];
+    limit: number;
+  }): Promise<
+    {
+      chunk_id: number;
+      source_id: string;
+      space_id: string;
+      version: number;
+      title: string | null;
+      page: number | null;
+      text: string;
+      score: number;
+    }[]
+  > {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (this.ragApiKey) headers['X-RAG-API-Key'] = this.ragApiKey;
+    let response: Response;
+    try {
+      response = await fetch(`${this.ragUrl}/v1/rag/search`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          query: params.query,
+          space_ids: params.spaceIds,
+          source_ids: params.sourceIds,
+          limit: params.limit,
+        }),
+        signal: AbortSignal.timeout(20_000),
+      });
+    } catch (error) {
+      this.logger.warn(
+        `Recherche RAG impossible: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      throw new ServiceUnavailableException('Le service de recherche est indisponible.');
+    }
+    if (!response.ok) {
+      this.logger.warn(`Recherche RAG refusée (${response.status}).`);
+      throw new ServiceUnavailableException('Le service de recherche est indisponible.');
+    }
+    const data: unknown = await response.json();
+    return Array.isArray(data) ? (data as Awaited<ReturnType<RagService['search']>>) : [];
+  }
+
   // Lit une photo (OCR), la résume et repère dates, heures et contacts avec leur position.
   async analyzeScan(
     file: Express.Multer.File,
@@ -230,8 +307,8 @@ export class RagService {
     sourceId: string;
     version: number;
     title?: string;
-    file: Express.Multer.File;
-  }): Promise<boolean> {
+    file: Pick<Express.Multer.File, 'buffer' | 'mimetype' | 'originalname'>;
+  }): Promise<RagIngestResult> {
     try {
       const body = new FormData();
       body.append('space_id', params.spaceId);
@@ -259,18 +336,18 @@ export class RagService {
         this.logger.warn(
           `Ingestion RAG échouée (${response.status}): ${detail}`,
         );
-        return false;
+        return { indexed: false, reason: ingestFailureReason(response.status) };
       }
 
       this.logger.log(
         `Source ${params.sourceId} indexée dans l’espace ${params.spaceId} par le RAG.`,
       );
-      return true;
+      return { indexed: true };
     } catch (error) {
       this.logger.warn(
         `Service RAG indisponible: ${error instanceof Error ? error.message : String(error)}`,
       );
-      return false;
+      return { indexed: false, reason: INGEST_UNAVAILABLE };
     }
   }
 

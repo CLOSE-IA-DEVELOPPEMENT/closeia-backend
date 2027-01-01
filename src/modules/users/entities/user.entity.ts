@@ -12,8 +12,18 @@ export enum UserStatus {
   INVITED = 'INVITED',
 }
 
+/** Section linguistique d'un étudiant. */
+export enum LanguageSection {
+  FRANCOPHONE = 'FRANCOPHONE',
+  ANGLOPHONE = 'ANGLOPHONE',
+}
+
 @Entity('users')
 @Check('email = LOWER(email)')
+@Index('uq_users_school_matricule', ['schoolId', 'matricule'], {
+  unique: true,
+  where: '"matricule" IS NOT NULL',
+})
 export class User {
   @PrimaryGeneratedColumn('uuid') id!: string;
 
@@ -37,6 +47,15 @@ export class User {
   @Column({ type: 'enum', enum: UserStatus, default: UserStatus.ACTIVE })
   status!: UserStatus;
 
+  /** Numéro de l'étudiant, unique dans son établissement (index uq_users_school_matricule). */
+  @Column({ type: 'varchar', length: 30, nullable: true }) matricule!: string | null;
+
+  /** Classe et section : renseignées uniquement pour les étudiants. */
+  @Column({ type: 'varchar', length: 50, nullable: true }) className!: string | null;
+
+  @Column({ type: 'enum', enum: LanguageSection, nullable: true })
+  languageSection!: LanguageSection | null;
+
   @Column({ type: 'uuid', nullable: true }) schoolId!: string | null;
 
   @ManyToOne(() => School, { nullable: true, onDelete: 'SET NULL' })
@@ -58,4 +77,4 @@ export class User {
 
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
-}
+}

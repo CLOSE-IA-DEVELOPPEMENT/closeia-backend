@@ -47,6 +47,7 @@ export class AssignmentsService {
     const qb = this.assignments
       .createQueryBuilder('assignment')
       .innerJoinAndSelect('assignment.user', 'user')
+      .leftJoinAndSelect('user.groups', 'group', 'group.isActive = true')
       .innerJoinAndSelect('assignment.role', 'role')
       .innerJoinAndSelect('assignment.school', 'school')
       .andWhere('role.code != :platformAdmin', {
@@ -113,6 +114,11 @@ export class AssignmentsService {
             firstName: row.user.firstName,
             lastName: row.user.lastName,
             status: row.user.status,
+            schoolId: row.user.schoolId,
+            groups: (row.user.groups ?? [])
+              .filter((group) => group.schoolId === row.schoolId)
+              .map(({ id, name }) => ({ id, name }))
+              .sort((a, b) => a.name.localeCompare(b.name, 'fr')),
           },
           role: {
             code: row.role.code,
@@ -156,13 +162,9 @@ export class AssignmentsService {
         'L’établissement sélectionné est introuvable ou désactivé.',
       );
     }
-    if (user.schoolId !== schoolId) {
-      throw new BadRequestException(
-        'L’utilisateur doit appartenir à l’établissement sélectionné.',
-      );
-    }
     if (!role)
       throw new BadRequestException('Le rôle sélectionné est introuvable.');
+    if (user.schoolId !== schoolId) await this.assertExternalStaff(user, role, actor);
     if (!this.canGrantRole(role, actor)) {
       throw new ForbiddenException(
         'Vous ne pouvez pas attribuer un rôle avec des droits supérieurs aux vôtres.',
@@ -184,6 +186,33 @@ export class AssignmentsService {
         );
       }
       throw error;
+    }
+  }
+
+  /** Cahier des charges, 4.7 : un membre du personnel peut travailler dans plusieurs écoles. */
+  private async assertExternalStaff(
+    user: User,
+    role: Role,
+    actor: AuthenticatedUser,
+  ): Promise<void> {
+    if (!actor.roles.includes(RoleCode.PlatformAdmin)) {
+      throw new BadRequestException(
+        'L’utilisateur doit appartenir à l’établissement sélectionné.',
+      );
+    }
+    const isStudentOrGuest = (code: string) =>
+      code === RoleCode.Student || code === RoleCode.Guest;
+    const current = await this.assignments.find({
+      where: { userId: user.id },
+      relations: { role: true },
+    });
+    if (
+      isStudentOrGuest(role.code) ||
+      !current.some((assignment) => !isStudentOrGuest(assignment.role.code))
+    ) {
+      throw new BadRequestException(
+        'Seul un membre du personnel ou un administrateur peut travailler dans un second établissement.',
+      );
     }
   }
 
@@ -230,7 +259,18 @@ export class AssignmentsService {
         );
       }
     }
-    await this.assignments.delete({ id });
+    await this.assignments.manager.transaction(async (manager) => {
+      await manager.delete(RoleAssignment, { id });
+      // Quand la personne quitte sa seconde école, elle quitte aussi ses groupes.
+      const { schoolId, userId, user } = assignment;
+      if (!schoolId || user.schoolId === schoolId) return;
+      if (await manager.countBy(RoleAssignment, { userId, schoolId })) return;
+      await manager.query(
+        `DELETE FROM document_group_members m USING document_groups g
+         WHERE m."groupId" = g.id AND g."schoolId" = $1 AND m."userId" = $2`,
+        [schoolId, userId],
+      );
+    });
   }
 
   private async findOne(id: string, actor: AuthenticatedUser) {

@@ -10,6 +10,7 @@ import { EntityManager, Repository } from 'typeorm';
 import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { Role } from './entities/role.entity';
 import { RoleAssignment } from './entities/role-assignment.entity';
+import type { User } from '../users/entities/user.entity';
 import { assignRole, ensureDefaultRoles } from './roles.bootstrap';
 import { ADMIN_ROLE_CODES, DocumentScope, RoleCode } from './roles.constants';
 
@@ -18,6 +19,15 @@ export interface UserAccess {
   permissions: string[];
   documentScopes: DocumentScope[];
   isAdmin: boolean;
+  /** École dans laquelle ces droits s'exercent. */
+  schoolId: string | null;
+}
+
+export interface AccessOptions {
+  /** École choisie pour la session ; ignorée si la personne n'y a plus de rôle. */
+  activeSchoolId?: string | null;
+  /** Portail web : à défaut de droits d'administration ici, prendre une école où elle en a. */
+  preferAdmin?: boolean;
 }
 
 @Injectable()
@@ -96,21 +106,65 @@ export class RolesService implements OnModuleInit {
     );
   }
 
-  async getUserAccess(userId: string): Promise<UserAccess> {
+  /**
+   * Droits dans UNE école : un rôle obtenu dans une école ne donne rien dans une autre.
+   * Seul le rôle d'administrateur plateforme vaut partout.
+   */
+  async getUserAccess(
+    user: Pick<User, 'id' | 'schoolId'>,
+    options: AccessOptions = {},
+  ): Promise<UserAccess> {
     const rows = await this.assignments.find({
-      where: { userId },
+      where: { userId: user.id },
       relations: { role: true },
     });
-    const roles = [...new Set(rows.map((r) => r.role.code))];
-    const permissions = [...new Set(rows.flatMap((r) => r.role.permissions))];
-    const documentScopes = [
-      ...new Set(rows.flatMap((r) => r.role.documentScopes ?? [])),
-    ];
+    const inSchool = (schoolId: string | null) =>
+      rows.filter(
+        (row) =>
+          row.role.code === RoleCode.PlatformAdmin ||
+          row.schoolId === schoolId ||
+          (row.schoolId === null && schoolId === user.schoolId),
+      );
+    const isAdmin = (assignments: RoleAssignment[]) =>
+      assignments.some(({ role }) => ADMIN_ROLE_CODES.includes(role.code));
+
+    const schoolIds = [...new Set(rows.flatMap((row) => row.schoolId ?? []))];
+    let schoolId =
+      options.activeSchoolId && schoolIds.includes(options.activeSchoolId)
+        ? options.activeSchoolId
+        : user.schoolId;
+    if (options.preferAdmin && !isAdmin(inSchool(schoolId))) {
+      schoolId = schoolIds.find((id) => isAdmin(inSchool(id))) ?? schoolId;
+    }
+
+    const current = inSchool(schoolId);
     return {
-      roles,
-      permissions,
-      documentScopes,
-      isAdmin: roles.some((c) => ADMIN_ROLE_CODES.includes(c)),
+      roles: [...new Set(current.map((row) => row.role.code))],
+      permissions: [...new Set(current.flatMap((row) => row.role.permissions))],
+      documentScopes: [
+        ...new Set(current.flatMap((row) => row.role.documentScopes ?? [])),
+      ],
+      isAdmin: isAdmin(current),
+      schoolId,
     };
+  }
+
+  /** Écoles actives où la personne a un rôle. Sur le portail, seulement celles qu'elle administre. */
+  async listUserSchools(
+    userId: string,
+    adminOnly: boolean,
+  ): Promise<{ id: string; name: string; roles: string[] }[]> {
+    const rows = await this.assignments.find({
+      where: { userId, school: { isActive: true } },
+      relations: { role: true, school: true },
+    });
+    const schools = new Map<string, { id: string; name: string; roles: string[] }>();
+    for (const { role, school } of rows) {
+      if (!school || (adminOnly && !ADMIN_ROLE_CODES.includes(role.code))) continue;
+      const entry = schools.get(school.id) ?? { id: school.id, name: school.name, roles: [] };
+      entry.roles.push(role.name);
+      schools.set(school.id, entry);
+    }
+    return [...schools.values()].sort((a, b) => a.name.localeCompare(b.name, 'fr'));
   }
 }

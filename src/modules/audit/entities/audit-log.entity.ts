@@ -59,4 +59,15 @@ export class AuditLog {
 
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt!: Date;
+
+  /** Position dans la chaîne de signatures ; vide si la trace n'est pas signée. */
+  @Index('UQ_audit_logs_sequence', { unique: true })
+  @Column({ type: 'integer', nullable: true })
+  sequence!: number | null;
+
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  previousHash!: string | null;
+
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  hash!: string | null;
 }

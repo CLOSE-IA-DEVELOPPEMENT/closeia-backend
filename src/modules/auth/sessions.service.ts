@@ -10,6 +10,7 @@ interface NewSession {
   expiresAt: Date;
   userAgent?: string;
   ip?: string;
+  activeSchoolId?: string | null;
 }
 
 @Injectable()
@@ -26,16 +27,23 @@ export class SessionsService {
       expiresAt: input.expiresAt,
       userAgent: input.userAgent?.slice(0, 255) ?? null,
       ip: input.ip?.slice(0, 64) ?? null,
+      activeSchoolId: input.activeSchoolId ?? null,
     });
     void this.purgeExpired();
   }
 
-  /** La session existe, appartient à l'utilisateur, n'est ni révoquée ni expirée. */
-  async isActive(sessionId: string, userId: string): Promise<boolean> {
-    const count = await this.sessions.count({
-      where: { id: sessionId, userId, revokedAt: IsNull(), expiresAt: MoreThan(new Date()) },
+  /** Session de l'utilisateur, ou null si elle est inconnue, révoquée ou expirée. */
+  findActive(sessionId: string, userId: string): Promise<AuthSession | null> {
+    return this.sessions.findOneBy({
+      id: sessionId,
+      userId,
+      revokedAt: IsNull(),
+      expiresAt: MoreThan(new Date()),
     });
-    return count > 0;
+  }
+
+  async setActiveSchool(sessionId: string, userId: string, schoolId: string): Promise<void> {
+    await this.sessions.update({ id: sessionId, userId }, { activeSchoolId: schoolId });
   }
 
   async revoke(sessionId: string, userId: string, reason: string): Promise<void> {
@@ -60,4 +68,4 @@ export class SessionsService {
       this.logger.warn(`Nettoyage des sessions impossible : ${err instanceof Error ? err.message : err}`);
     }
   }
-}
+}

@@ -47,6 +47,10 @@ export class Notification {
   @Column({ type: 'varchar', length: 20, default: 'general' })
   category!: NotificationCategory;
 
+  /** Page du portail à ouvrir (chemin interne, ex. « /conversations »). */
+  @Column({ type: 'varchar', length: 300, nullable: true })
+  link!: string | null;
+
   @Column({ type: 'boolean', default: false })
   read!: boolean;
 

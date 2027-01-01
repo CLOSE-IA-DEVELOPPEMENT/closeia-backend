@@ -1,6 +1,8 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
-import type { DataSource, Repository } from 'typeorm';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { DataSource, SelectQueryBuilder, type Repository } from 'typeorm';
 import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
+import { NotificationsService } from '../notifications/notifications.service';
+import { AiModelsService } from '../ai-models/ai-models.service';
 import { RagService } from '../../rag/rag.service';
 import { SpacesService } from '../spaces/spaces.service';
 import { ConversationsService } from './conversations.service';
@@ -33,6 +35,25 @@ describe('ConversationsService reported messages', () => {
     userFirstName: 'Awa',
     userLastName: 'Diallo',
     schoolName: 'Institut Exemple',
+    reportReason: 'bad_source',
+    reportComment: 'Mauvaise page citée',
+    references: [
+      {
+        id: 'interne',
+        marker: 1,
+        documentId: 'interne',
+        spaceId: 'interne',
+        documentName: 'Calendrier.pdf',
+        version: '2',
+        kind: 'pdf',
+        page: 3,
+        excerpt: 'Examens en mai',
+      },
+    ],
+    reportCause: null,
+    reportReply: null,
+    reportHandledAt: null,
+    handledByName: null,
     question: 'Quelle est la date de l’examen ?',
   };
 
@@ -54,8 +75,8 @@ describe('ConversationsService reported messages', () => {
       }),
       orderBy: jest.fn().mockReturnThis(),
       addOrderBy: jest.fn().mockReturnThis(),
-      skip: jest.fn().mockReturnThis(),
-      take: jest.fn().mockReturnThis(),
+      offset: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockReturnThis(),
       getRawMany: jest.fn().mockResolvedValue([rawReport]),
     };
     const questionQuery = {
@@ -79,6 +100,8 @@ describe('ConversationsService reported messages', () => {
       {} as DataSource,
       {} as SpacesService,
       {} as RagService,
+      {} as AiModelsService,
+      {} as NotificationsService,
     );
     return { service, reportQuery, questionQuery, countQuery, messages };
   }
@@ -102,6 +125,23 @@ describe('ConversationsService reported messages', () => {
       answeredAt: rawReport.answeredAt,
       modelProvider: 'google',
       modelName: 'gemini-3.8-flash',
+      reason: 'bad_source',
+      comment: 'Mauvaise page citée',
+      references: [
+        {
+          marker: 1,
+          documentName: 'Calendrier.pdf',
+          version: '2',
+          page: 3,
+          excerpt: 'Examens en mai',
+          spaceName: null,
+        },
+      ],
+      status: 'pending',
+      cause: null,
+      reply: null,
+      handledAt: null,
+      handledBy: null,
       conversation: {
         id: rawReport.conversationId,
         title: rawReport.conversationTitle,
@@ -124,10 +164,54 @@ describe('ConversationsService reported messages', () => {
       'user.schoolId = :actorSchoolId',
       { actorSchoolId: schoolId },
     );
-    expect(reportQuery.skip).toHaveBeenCalledWith(10);
+    expect(reportQuery.offset).toHaveBeenCalledWith(10);
+    expect(reportQuery.limit).toHaveBeenCalledWith(10);
     expect(questionQuery.andWhere).toHaveBeenCalledWith(
       'question.createdAt < message.createdAt',
     );
+  });
+
+  it('limits the generated SQL to the requested page', async () => {
+    // Vraie requête TypeORM, sans connexion : un constructeur simulé ne verrait pas une limite ignorée.
+    const dataSource = new DataSource({
+      type: 'postgres',
+      entities: [__dirname + '/../../**/*.entity.ts'],
+    });
+    await (
+      dataSource as unknown as { buildMetadatas(): Promise<void> }
+    ).buildMetadatas();
+    let sql = '';
+    const count = jest
+      .spyOn(SelectQueryBuilder.prototype, 'getCount')
+      .mockResolvedValue(45);
+    const rows = jest
+      .spyOn(SelectQueryBuilder.prototype, 'getRawMany')
+      .mockImplementation(function (this: SelectQueryBuilder<object>) {
+        sql = this.getQuery();
+        return Promise.resolve([]);
+      });
+
+    try {
+      const service = new ConversationsService(
+        {} as Repository<Conversation>,
+        dataSource.getRepository(ConversationMessage),
+        dataSource,
+        {} as SpacesService,
+        {} as RagService,
+        {} as AiModelsService,
+        {} as NotificationsService,
+      );
+      const result = await service.listReportedMessages(actor, {
+        page: 2,
+        limit: 20,
+      });
+
+      expect(sql).toMatch(/LIMIT 20 OFFSET 20$/);
+      expect(result.meta.totalPages).toBe(3);
+    } finally {
+      count.mockRestore();
+      rows.mockRestore();
+    }
   });
 
   it('rejects an invalid date range before querying reports', async () => {
@@ -157,8 +241,65 @@ describe('ConversationsService reported messages', () => {
         role: 'assistant',
         reportedAt: expect.anything(),
       }),
-      { reportedAt: null, reportReason: null, reportComment: null },
+      expect.objectContaining({
+        reportedAt: null,
+        reportReason: null,
+        reportCause: null,
+        reportHandledAt: null,
+      }),
     );
+  });
+
+  it('records the cause, the reply and the administrator who handled a report', async () => {
+    const { service, messages } = setup();
+
+    await service.handleReport(rawReport.id, actor, {
+      cause: 'model',
+      reply: 'L’examen a lieu en mai.',
+    });
+
+    expect(messages.update).toHaveBeenCalledWith(expect.anything(), {
+      reportCause: 'model',
+      reportReply: 'L’examen a lieu en mai.',
+      reportHandledAt: expect.any(Date),
+      reportHandledBy: actor.id,
+      reportHiddenAt: null,
+    });
+  });
+
+  it.each([
+    ['traité', { reportedAt, reportHandledAt: reportedAt }, null],
+    ['en attente', { reportedAt, reportHandledAt: null }, ConflictException],
+    ['jamais signalé', { reportedAt: null, reportHandledAt: null }, NotFoundException],
+  ])('retrait par l’étudiant : %s', async (_label, state, error) => {
+    const { service, messages } = setup();
+    const query: Record<string, jest.Mock> = {};
+    for (const name of ['innerJoinAndSelect', 'where', 'andWhere'])
+      query[name] = jest.fn(() => query);
+    query.getOne = jest.fn().mockResolvedValue({ id: rawReport.id, ...state });
+    messages.createQueryBuilder.mockReturnValue(query as never);
+
+    const result = service.hideOwnReport(rawReport.id, actor);
+
+    if (error) {
+      await expect(result).rejects.toBeInstanceOf(error);
+      expect(messages.update).not.toHaveBeenCalled();
+    } else {
+      await result;
+      expect(messages.update).toHaveBeenCalledWith(
+        { id: rawReport.id },
+        { reportHiddenAt: expect.any(Date) },
+      );
+    }
+  });
+
+  it('does not handle a report outside the administrator school scope', async () => {
+    const { service, messages } = setup(false);
+
+    await expect(
+      service.handleReport(rawReport.id, actor, { cause: 'model', reply: 'x' }),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(messages.update).not.toHaveBeenCalled();
   });
 
   it('does not dismiss a report outside the administrator school scope', async () => {

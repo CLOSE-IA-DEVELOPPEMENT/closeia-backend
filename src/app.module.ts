@@ -19,13 +19,20 @@ import { EurekaRegistrationService } from './eureka/eureka-registration.service'
 import { GroupsModule } from './modules/groups/groups.module';
 import { SpacesModule } from './modules/spaces/spaces.module';
 import { ConversationsModule } from './modules/conversations/conversations.module';
+import { AiModelsModule } from './modules/ai-models/ai-models.module';
 import { ReferencesModule } from './modules/references/references.module';
 import { ArModule } from './modules/ar/ar.module';
+import { AuditModule } from './modules/audit/audit.module';
+import { SearchModule } from './modules/search/search.module';
 
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true, validate: validateEnv }),
-    ThrottlerModule.forRoot([{ ttl: 60_000, limit: 100 }]),
+    // Limite par minute et par adresse IP. Derrière le gateway, tous les téléphones partagent la même
+    // adresse : 100 était trop bas, surtout pendant une synchronisation hors ligne (THROTTLE_LIMIT pour la changer).
+    ThrottlerModule.forRoot([
+      { ttl: 60_000, limit: Number(process.env.THROTTLE_LIMIT) || 600 },
+    ]),
     TypeOrmModule.forRootAsync({
       inject: [ConfigService],
       useFactory: (config: ConfigService) => ({
@@ -43,7 +50,10 @@ import { ArModule } from './modules/ar/ar.module';
     SpacesModule,
     ConversationsModule,
     ReferencesModule,
+    AiModelsModule,
+    SearchModule,
     ArModule,
+    AuditModule,
     AuthModule,
     HealthModule,
   ],

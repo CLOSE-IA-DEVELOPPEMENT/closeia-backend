@@ -17,6 +17,8 @@ export const AUDITED_ROUTES: Readonly<Record<string, AuditedRoute>> = {
   'POST /auth/logout': { action: 'auth.logout', resourceType: 'session' },
   'POST /auth/logout-all': { action: 'auth.logout_all', resourceType: 'session' },
   'POST /auth/password-reset': { action: 'auth.password_reset', resourceType: 'account' },
+  'POST /auth/password-forgot': { action: 'auth.password_forgot', resourceType: 'account' },
+  'PUT /auth/school': { action: 'auth.school_switch', resourceType: 'session' },
   'PATCH /auth/password': { action: 'auth.password_change', resourceType: 'account' },
   'PATCH /auth/profile': { action: 'auth.profile_update', resourceType: 'account' },
   'POST /auth/users/:id/access-email': { action: 'users.access_email', resourceType: 'user' },
@@ -37,6 +39,7 @@ export const AUDITED_ROUTES: Readonly<Record<string, AuditedRoute>> = {
 
   'POST /roles': { action: 'roles.create', resourceType: 'role' },
   'PATCH /roles/:id': { action: 'roles.update', resourceType: 'role' },
+  'DELETE /roles/:id': { action: 'roles.delete', resourceType: 'role' },
   'POST /assignments': { action: 'assignments.create', resourceType: 'assignment' },
   'DELETE /assignments/:id': { action: 'assignments.delete', resourceType: 'assignment' },
 
@@ -45,6 +48,7 @@ export const AUDITED_ROUTES: Readonly<Record<string, AuditedRoute>> = {
   'DELETE /groups/:id': { action: 'groups.delete', resourceType: 'group' },
   'POST /groups/:id/members': { action: 'groups.member_add', resourceType: 'group' },
   'POST /groups/:id/members/import': { action: 'groups.member_import', resourceType: 'group' },
+  'PUT /groups/users/:userId': { action: 'groups.user_set', resourceType: 'user', idParam: 'userId' },
   'DELETE /groups/:id/members/:userId': { action: 'groups.member_remove', resourceType: 'group' },
 
   'POST /spaces': { action: 'spaces.create', resourceType: 'space' },
@@ -52,11 +56,15 @@ export const AUDITED_ROUTES: Readonly<Record<string, AuditedRoute>> = {
   'DELETE /spaces/:id': { action: 'spaces.delete', resourceType: 'space' },
   'POST /spaces/:spaceId/sources': { action: 'sources.create', resourceType: 'source', idParam: 'sourceId' },
   'POST /spaces/:spaceId/sources/:sourceId/replace': { action: 'sources.replace', resourceType: 'source', idParam: 'sourceId' },
+  'POST /spaces/:spaceId/sources/:sourceId/retry': { action: 'sources.retry', resourceType: 'source', idParam: 'sourceId' },
   'PATCH /spaces/:spaceId/sources/:sourceId': { action: 'sources.update', resourceType: 'source', idParam: 'sourceId' },
   'DELETE /spaces/:spaceId/sources/:sourceId': { action: 'sources.delete', resourceType: 'source', idParam: 'sourceId' },
   'GET /spaces/:spaceId/sources/:sourceId/download': { action: 'sources.download', resourceType: 'source', idParam: 'sourceId' },
 
+  'PATCH /admin/conversations/reports/:id': { action: 'reports.handle', resourceType: 'report' },
   'DELETE /admin/conversations/reports/:id': { action: 'reports.dismiss', resourceType: 'report' },
+  'PUT /admin/ai-models/current': { action: 'ai_models.change', resourceType: 'ai_model' },
+  'GET /audit/export': { action: 'audit.export', resourceType: 'audit' },
   'GET /dashboard/export': { action: 'dashboard.export', resourceType: 'dashboard' },
 };
 

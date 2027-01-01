@@ -1,10 +1,26 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
-import { Notification, NotificationCategory, NotificationKind } from './entities/notification.entity';
+import { RoleCode } from '../roles/roles.constants';
+import { User, UserStatus } from '../users/entities/user.entity';
+import {
+  Notification,
+  NotificationCategory,
+  NotificationKind,
+} from './entities/notification.entity';
 import { PushToken } from './entities/push-token.entity';
 
 const MAX_NOTIFICATIONS = 50;
+
+export interface NotificationInput {
+  kind: NotificationKind;
+  title: string;
+  message: string;
+  link?: string;
+  category?: NotificationCategory;
+  /** Envoie aussi une notification sur le téléphone (ignoré dans une transaction). */
+  push?: boolean;
+}
 
 @Injectable()
 export class NotificationsService {
@@ -80,14 +96,7 @@ export class NotificationsService {
 
   async createForUser(
     userId: string,
-    input: {
-      kind: NotificationKind;
-      title: string;
-      message: string;
-      category?: NotificationCategory;
-      // true : envoie aussi une notification sur le téléphone (jamais dans une transaction).
-      push?: boolean;
-    },
+    input: NotificationInput,
     manager?: EntityManager,
   ): Promise<Notification> {
     const repository = manager
@@ -99,11 +108,60 @@ export class NotificationsService {
         kind: input.kind,
         title: input.title,
         message: input.message,
+        link: input.link ?? null,
         category: input.category ?? 'general',
       }),
     );
-    if (input.push && !manager) void this.push(userId, input.title, input.message, { notificationId: saved.id, category: saved.category });
+    if (input.push && !manager) {
+      void this.push(userId, input.title, input.message, {
+        notificationId: saved.id,
+        category: saved.category,
+      });
+    }
     return saved;
+  }
+
+  /**
+   * Prévient les administrateurs plateforme et ceux de l'école concernée.
+   * « exceptUserId » : personne déjà prévenue autrement.
+   * Une alerte qui échoue ne doit jamais bloquer l'action qui l'a déclenchée.
+   */
+  async notifyAdmins(
+    schoolId: string | null,
+    input: NotificationInput,
+    exceptUserId?: string,
+  ): Promise<void> {
+    try {
+      const admins = await this.notifications.manager
+        .getRepository(User)
+        .createQueryBuilder('user')
+        .innerJoin('user.assignments', 'assignment')
+        .innerJoin('assignment.role', 'role')
+        .select('DISTINCT user.id', 'id')
+        .where('user.status = :status', { status: UserStatus.ACTIVE })
+        .andWhere(
+          '(role.code = :platform OR (role.code = :school AND assignment.schoolId = :schoolId))',
+          { platform: RoleCode.PlatformAdmin, school: RoleCode.SchoolAdmin, schoolId },
+        )
+        .getRawMany<{ id: string }>();
+      const recipients = admins.filter(({ id }) => id !== exceptUserId);
+      if (!recipients.length) return;
+      await this.notifications.insert(
+        recipients.map(({ id }) => ({
+          userId: id,
+          kind: input.kind,
+          title: input.title.slice(0, 180),
+          message: input.message,
+          link: input.link ?? null,
+          category: input.category ?? 'general',
+        })),
+      );
+    } catch (error) {
+      this.logger.error(
+        `Alerte non envoyée aux administrateurs : ${input.title}`,
+        error instanceof Error ? error.stack : String(error),
+      );
+    }
   }
 
   async markRead(userId: string, notificationId: string): Promise<void> {
@@ -136,6 +194,7 @@ export class NotificationsService {
       kind: notification.kind,
       title: notification.title,
       message: notification.message,
+      link: notification.link ?? null,
       category: notification.category,
       createdAt: notification.createdAt,
       read: notification.read,

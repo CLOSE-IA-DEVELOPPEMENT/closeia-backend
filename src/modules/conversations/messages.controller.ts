@@ -32,6 +32,12 @@ export class MessagesController {
     return this.conversations.listSavedMessages(actor, query);
   }
 
+  /** « Mes signalements » : ceux de l'utilisateur connecté, avec la réponse de l'administration. */
+  @Get('reported')
+  listReported(@CurrentUser() actor: AuthenticatedUser) {
+    return this.conversations.listOwnReports(actor);
+  }
+
   @Post(':id/save')
   @HttpCode(HttpStatus.NO_CONTENT)
   async save(
@@ -58,5 +64,15 @@ export class MessagesController {
     @Body() dto?: ReportMessageDto,
   ): Promise<void> {
     await this.conversations.report(id, actor, dto);
+  }
+
+  /** Retire un signalement traité de la liste de l'étudiant. */
+  @Delete(':id/report')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async hideReport(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() actor: AuthenticatedUser,
+  ): Promise<void> {
+    await this.conversations.hideOwnReport(id, actor);
   }
 }

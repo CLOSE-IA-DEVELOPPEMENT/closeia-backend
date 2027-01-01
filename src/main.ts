@@ -13,6 +13,8 @@ async function bootstrap() {
   const config = app.get(ConfigService);
   const isProd = config.get<string>('NODE_ENV') === 'production';
 
+  // Derrière Caddy, nginx et la gateway : retrouver l'IP réelle du client (limites de requêtes).
+  app.getHttpAdapter().getInstance().set('trust proxy', 'loopback, linklocal, uniquelocal');
   app.setGlobalPrefix('api');
   app.use(helmet({ contentSecurityPolicy: isProd ? undefined : false }));
   app.use(createAppStatusMiddleware(config));
@@ -39,4 +41,4 @@ async function bootstrap() {
   app.get(EurekaRegistrationService).start();
   new Logger('Bootstrap').log(`API : http://localhost:${port}/api  |  Swagger : http://localhost:${port}/api/docs`);
 }
-void bootstrap();
+void bootstrap();

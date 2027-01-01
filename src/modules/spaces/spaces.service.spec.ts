@@ -8,6 +8,8 @@ import { DocumentSource } from './entities/document-source.entity';
 import { DocumentSpace, SpacePrivacy } from './entities/document-space.entity';
 import { SpacesService } from './spaces.service';
 import type { DataSource, Repository } from 'typeorm';
+import { AntivirusService } from '../../antivirus/antivirus.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { RagService } from '../../rag/rag.service';
 
 describe('SpacesService access control', () => {
@@ -26,42 +28,26 @@ describe('SpacesService access control', () => {
     space: Partial<DocumentSpace>,
     sources: Partial<DocumentSource>[] = [],
     memberGroupIds: string[] = [],
-    hasUnassignedSources = false,
+    className: string | null = null,
   ) {
     const spaceEntity = {
       id: 'space-1',
       schoolId: 'school-1',
       privacy: SpacePrivacy.SCHOOL,
       createdBy: 'owner-1',
+      groups: [],
       ...space,
     } as DocumentSpace;
     const sourceEntities = sources as DocumentSource[];
-    const membershipQuery = {
-      innerJoin: jest.fn().mockReturnThis(),
-      where: jest.fn().mockReturnThis(),
-      andWhere: jest.fn().mockReturnThis(),
-      select: jest.fn().mockReturnThis(),
-      getRawMany: jest
-        .fn()
-        .mockResolvedValue(memberGroupIds.map((id) => ({ id }))),
-    };
-    const sourceQuery = {
-      innerJoin: jest.fn().mockReturnThis(),
-      leftJoin: jest.fn().mockReturnThis(),
-      where: jest.fn().mockReturnThis(),
-      andWhere: jest.fn().mockReturnThis(),
-      getExists: jest.fn().mockResolvedValue(hasUnassignedSources),
-    };
     const spacesRepository = {
       findOne: jest.fn().mockResolvedValue(spaceEntity),
     };
     const sourcesRepository = {
       find: jest.fn().mockResolvedValue(sourceEntities),
       findOne: jest.fn(),
-      createQueryBuilder: jest.fn().mockReturnValue(sourceQuery),
     };
     const groupsRepository = {
-      createQueryBuilder: jest.fn().mockReturnValue(membershipQuery),
+      findBy: jest.fn((criteria: { id: string }[]) => Promise.resolve(criteria)),
     };
     const schoolsRepository = {};
     const storage = {
@@ -69,19 +55,34 @@ describe('SpacesService access control', () => {
       delete: jest.fn(),
       getFileUrl: jest.fn(),
     };
-    const dataSource = {};
+    const dataSource = {
+      getRepository: () => ({
+        findOne: jest.fn().mockResolvedValue({
+          className,
+          groups: memberGroupIds.map((id) => ({
+            id,
+            isActive: true,
+            schoolId: 'school-1',
+          })),
+        }),
+      }),
+    };
     const rag = {
-      ingest: jest.fn().mockResolvedValue(true),
+      ingest: jest.fn().mockResolvedValue({ indexed: true }),
       deactivate: jest.fn().mockResolvedValue(true),
     };
+    const antivirus = { assertClean: jest.fn() };
+    const notifications = { notifyAdmins: jest.fn(), createForUser: jest.fn() };
     const service = new SpacesService(
       spacesRepository as unknown as Repository<DocumentSpace>,
       sourcesRepository as unknown as Repository<DocumentSource>,
       groupsRepository as unknown as Repository<DocumentGroup>,
       schoolsRepository as unknown as Repository<School>,
       storage as unknown as StorageService,
-      dataSource as DataSource,
+      dataSource as unknown as DataSource,
       rag as unknown as RagService,
+      antivirus as unknown as AntivirusService,
+      notifications as unknown as NotificationsService,
     );
     return { service, storage };
   }
@@ -130,13 +131,12 @@ describe('SpacesService access control', () => {
 
   it('only exposes sources assigned to the user through groups when using ASSIGNED_SPACES scope', async () => {
     const { service } = makeService(
-      { privacy: SpacePrivacy.GROUPS },
+      { privacy: SpacePrivacy.GROUPS, groups: [{ id: groupId } as DocumentGroup] },
       [
         { id: 'member-source', groups: [{ id: groupId } as DocumentGroup] },
         { id: 'other-source', groups: [{ id: 'group-2' } as DocumentGroup] },
       ],
       [groupId],
-      true,
     );
 
     const result = await service.sourcesInSpace('space-1', {
@@ -164,24 +164,83 @@ describe('SpacesService access control', () => {
     expect(result.map((source) => source.id)).toEqual(['own-source']);
   });
 
-  it('rejects uploads without a group in a group-restricted space', async () => {
-    const { service, storage } = makeService({ privacy: SpacePrivacy.GROUPS });
-    const file = {
-      buffer: Buffer.from('%PDF-1.7'),
-      mimetype: 'application/pdf',
-      originalname: 'notes.pdf',
-      size: 8,
-    } as Express.Multer.File;
+  const group = (id: string) => ({ id }) as DocumentGroup;
+  const pdf = {
+    buffer: Buffer.from('%PDF-1.7'),
+    mimetype: 'application/pdf',
+    originalname: 'notes.pdf',
+    size: 8,
+  } as Express.Multer.File;
 
+  it('opens a group space to its members only, and all its sources by default', async () => {
+    const space = { privacy: SpacePrivacy.GROUPS, groups: [group(groupId)] };
+    const sources = [{ id: 'common', groups: [] }];
+
+    const member = makeService(space, sources, [groupId]).service;
+    expect(await member.sourcesInSpace('space-1', actor)).toHaveLength(1);
+
+    const outsider = makeService(space, sources, ['group-2']).service;
     await expect(
-      service.upload('space-1', file, { groupIds: [] }, actor),
-    ).rejects.toBeInstanceOf(BadRequestException);
+      outsider.sourcesInSpace('space-1', actor),
+    ).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('restricts a source to its classes and roles', async () => {
+    const { service } = makeService(
+      {},
+      [
+        { id: 'my-class', groups: [], classNames: ['3E  a'], roleCodes: [] },
+        { id: 'other-class', groups: [], classNames: ['Form 4'], roleCodes: [] },
+        { id: 'my-role', groups: [], classNames: [], roleCodes: [RoleCode.Staff] },
+        { id: 'other-role', groups: [], classNames: [], roleCodes: ['STUDENT'] },
+      ],
+      [],
+      '3e A',
+    );
+    const result = await service.sourcesInSpace('space-1', actor);
+    expect(result.map((source) => source.id)).toEqual(['my-class', 'my-role']);
+  });
+
+  it('does not let a targeted class bypass the groups that own the space', async () => {
+    const { service } = makeService(
+      { privacy: SpacePrivacy.GROUPS, groups: [group(groupId)] },
+      [{ id: 'x', groups: [], classNames: ['3e A'], roleCodes: [] }],
+      [],
+      '3e A',
+    );
+    await expect(
+      service.sourcesInSpace('space-1', actor),
+    ).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('hides the names of groups the reader does not belong to', async () => {
+    const { service } = makeService(
+      {},
+      [{ id: 'shared', groups: [group(groupId), group('group-2')] }],
+      [groupId],
+    );
+    const [source] = await service.sourcesInSpace('space-1', actor);
+    expect(source.groups).toEqual([group(groupId)]);
+  });
+
+  it('refuses to share a source of a private space, or outside the groups of its space', async () => {
+    const { service, storage } = makeService({ privacy: SpacePrivacy.PRIVATE });
+    await expect(
+      service.upload('space-1', pdf, { groupIds: [groupId] }, actor),
+    ).rejects.toThrow(/espace privé/);
+
+    const grouped = makeService({
+      privacy: SpacePrivacy.GROUPS,
+      groups: [group(groupId)],
+    });
+    await expect(
+      grouped.service.upload('space-1', pdf, { groupIds: ['group-2'] }, actor),
+    ).rejects.toThrow(/groupes de son espace/);
     expect(storage.upload).not.toHaveBeenCalled();
   });
 
-  it('does not enable group-only privacy while a source is unassigned', async () => {
-    const { service } = makeService({}, [], [], true);
-
+  it('requires the owning groups when a space becomes group-only', async () => {
+    const { service } = makeService({});
     await expect(
       service.update('space-1', { privacy: SpacePrivacy.GROUPS }, actor),
     ).rejects.toBeInstanceOf(BadRequestException);

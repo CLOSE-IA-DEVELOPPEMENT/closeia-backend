@@ -1,5 +1,5 @@
 import {
-  Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post,
+  Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Put,
   StreamableFile, UploadedFile, UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -8,6 +8,7 @@ import { Permissions } from '../../common/decorators/permissions.decorator';
 import { CreateGroupDto } from './dto/create-group.dto';
 import { GroupMemberDto } from './dto/group-member.dto';
 import { UpdateGroupDto } from './dto/update-group.dto';
+import { UserGroupsDto } from './dto/user-groups.dto';
 import { GroupsService } from './groups.service';
 
 @Controller('groups')
@@ -24,6 +25,16 @@ export class GroupsController {
   @Permissions('groups.write')
   create(@Body() dto: CreateGroupDto, @CurrentUser() actor: AuthenticatedUser) {
     return this.groups.create(dto, actor);
+  }
+
+  @Put('users/:userId')
+  @Permissions('groups.write')
+  setUserGroups(
+    @Param('userId', ParseUUIDPipe) userId: string,
+    @Body() dto: UserGroupsDto,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.groups.setUserGroups(userId, dto.groupIds, actor, dto.schoolId);
   }
 
   @Patch(':id')

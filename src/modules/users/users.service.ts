@@ -12,7 +12,7 @@ import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, QueryFailedError, Repository } from 'typeorm';
 import * as argon2 from 'argon2';
 import { AppException, ErrorCode } from '../../common/filters/app-exception';
-import { User, UserStatus } from './entities/user.entity';
+import { LanguageSection, User, UserStatus } from './entities/user.entity';
 import { RolesService } from '../roles/roles.service';
 import { DEFAULT_ROLE_CODE, RoleCode } from '../roles/roles.constants';
 import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
@@ -38,6 +38,9 @@ export interface AdminUserView {
   lastName: string;
   avatarUrl: string | null;
   status: UserStatus;
+  matricule: string | null;
+  className: string | null;
+  languageSection: LanguageSection | null;
   school: { id: string; name: string } | null;
   roles: { code: string; name: string }[];
   lastLoginAt: Date | null;
@@ -64,6 +67,8 @@ export interface AccountProfileView {
   avatarUrl: string | null;
   roles: { code: string; name: string }[];
   school: { id: string; name: string } | null;
+  /** Groupes actifs dont l'utilisateur est membre. */
+  groups: { id: string; name: string }[];
   status: UserStatus;
   createdAt: Date;
   lastLoginAt: Date | null;
@@ -122,16 +127,30 @@ export class UsersService {
       .getOne();
   }
 
-  async getAccountProfile(id: string): Promise<AccountProfileView> {
+  /** « schoolId » : école de la session, si elle diffère de celle du compte. */
+  async getAccountProfile(
+    id: string,
+    schoolId?: string | null,
+  ): Promise<AccountProfileView> {
     const user = await this.users
       .createQueryBuilder('user')
       .leftJoinAndSelect('user.school', 'school')
       .leftJoinAndSelect('user.assignments', 'assignment')
       .leftJoinAndSelect('assignment.role', 'role')
+      .leftJoinAndSelect('assignment.school', 'assignmentSchool')
+      .leftJoinAndSelect('user.groups', 'group', 'group.isActive = true')
       .addSelect('user.passwordHash')
       .where('user.id = :id', { id })
       .getOne();
     if (!user) throw new NotFoundException('Compte introuvable.');
+    const activeId = schoolId ?? user.schoolId;
+    const assignments = (user.assignments ?? []).filter(
+      (assignment) => !assignment.schoolId || assignment.schoolId === activeId,
+    );
+    const school =
+      activeId === user.schoolId
+        ? user.school
+        : (assignments.find((assignment) => assignment.schoolId === activeId)?.school ?? null);
 
     return {
       id: user.id,
@@ -140,13 +159,15 @@ export class UsersService {
       lastName: user.lastName,
       fullName: `${user.firstName} ${user.lastName}`.trim(),
       avatarUrl: user.avatarUrl,
-      roles: (user.assignments ?? []).map(({ role }) => ({
+      roles: assignments.map(({ role }) => ({
         code: role.code,
         name: role.name,
       })),
-      school: user.school
-        ? { id: user.school.id, name: user.school.name }
-        : null,
+      school: school ? { id: school.id, name: school.name } : null,
+      groups: (user.groups ?? [])
+        .filter((group) => group.schoolId === activeId)
+        .map(({ id, name }) => ({ id, name }))
+        .sort((a, b) => a.name.localeCompare(b.name, 'fr')),
       status: user.status,
       createdAt: user.createdAt,
       lastLoginAt: user.lastLoginAt,
@@ -158,13 +179,14 @@ export class UsersService {
   async updateOwnAccountProfile(
     id: string,
     update: AccountNameUpdate,
+    schoolId?: string | null,
   ): Promise<AccountProfileView> {
     const user = await this.users.findOneBy({ id });
     if (!user) throw new NotFoundException('Compte introuvable.');
     user.firstName = update.firstName;
     user.lastName = update.lastName;
     await this.users.save(user);
-    return this.getAccountProfile(id);
+    return this.getAccountProfile(id, schoolId);
   }
 
   async updateOwnPasswordHash(id: string, passwordHash: string): Promise<User> {
@@ -203,7 +225,7 @@ export class UsersService {
       qb.andWhere('user.status = :status', { status: query.status });
     if (query.search) {
       qb.andWhere(
-        '(user.email ILIKE :search OR user.firstName ILIKE :search OR user.lastName ILIKE :search)',
+        '(user.email ILIKE :search OR user.firstName ILIKE :search OR user.lastName ILIKE :search OR user.className ILIKE :search OR user.matricule ILIKE :search)',
         { search: `%${query.search}%` },
       );
     }
@@ -268,13 +290,16 @@ export class UsersService {
         'Une invitation ne peut être renvoyée qu’à un compte en attente.',
       );
     }
-    if (!user.school || !user.assignments?.length) {
+    // Les rôles tenus dans une autre école ne concernent pas cette invitation.
+    const assignment = user.assignments?.find(
+      ({ schoolId }) => !schoolId || schoolId === user.schoolId,
+    );
+    if (!user.school || !assignment) {
       throw new BadRequestException(
         'Le compte doit avoir un établissement et un rôle avant l’envoi de l’invitation.',
       );
     }
 
-    const assignment = user.assignments[0];
     await this.welcomeEmail.sendWelcome({
       email: user.email,
       firstName: user.firstName,
@@ -309,13 +334,16 @@ export class UsersService {
   }
 
   sendPasswordResetEmail(
-    target: PasswordRecoveryTarget,
+    target: Pick<PasswordRecoveryTarget, 'email' | 'firstName' | 'lastName'>,
     resetUrl: string,
+    requestedBySelf = false,
   ): Promise<void> {
     return this.welcomeEmail.sendPasswordReset({
       email: target.email,
       firstName: target.firstName,
+      lastName: target.lastName,
       resetUrl,
+      requestedBySelf,
     });
   }
 
@@ -323,6 +351,7 @@ export class UsersService {
     return this.welcomeEmail.sendPasswordReset({
       email: target.email,
       firstName: target.firstName,
+      lastName: target.lastName,
     });
   }
 
@@ -374,6 +403,7 @@ export class UsersService {
         'Un mot de passe initial ne peut être défini que pour un administrateur.',
       );
     }
+    this.assertStudentInfo(role.code === RoleCode.Student, dto);
     const schoolId = this.resolveSchoolScope(dto.schoolId, actor, true);
     const email = normalizeEmail(dto.email);
     const school = await this.assertSchoolEmail(email, schoolId);
@@ -397,6 +427,9 @@ export class UsersService {
             email,
             firstName: dto.firstName,
             lastName: dto.lastName,
+            matricule: dto.matricule || null,
+            className: dto.className || null,
+            languageSection: dto.languageSection ?? null,
             schoolId,
             passwordHash,
             status: requiresPassword ? UserStatus.ACTIVE : UserStatus.INVITED,
@@ -443,11 +476,23 @@ export class UsersService {
         (error as { code?: string }).code ??
         (error as { driverError?: { code?: string } }).driverError?.code;
       if (error instanceof QueryFailedError && code === '23505') {
+        this.rethrowDuplicateMatricule(error);
         throw new ConflictException(
           'Un compte existe déjà avec cette adresse e-mail.',
         );
       }
       throw error;
+    }
+  }
+
+  private rethrowDuplicateMatricule(error: unknown): void {
+    const constraint =
+      (error as { constraint?: string }).constraint ??
+      (error as { driverError?: { constraint?: string } }).driverError?.constraint;
+    if (constraint === 'uq_users_school_matricule') {
+      throw new ConflictException(
+        'Ce matricule est déjà utilisé dans cet établissement.',
+      );
     }
   }
 
@@ -510,6 +555,9 @@ export class UsersService {
       lastName: row.lastName,
       roleCode: row.roleCode,
       password: row.password,
+      matricule: row.matricule,
+      className: row.className,
+      languageSection: row.languageSection,
       schoolId,
     };
   }
@@ -543,7 +591,27 @@ export class UsersService {
     this.assertInScope(user, actor);
     if (dto.firstName !== undefined) user.firstName = dto.firstName;
     if (dto.lastName !== undefined) user.lastName = dto.lastName;
-    await this.users.save(user);
+    if (dto.matricule != null || dto.className != null || dto.languageSection != null) {
+      const matricule = dto.matricule ?? user.matricule ?? undefined;
+      const className = dto.className ?? user.className ?? undefined;
+      const languageSection = dto.languageSection ?? user.languageSection ?? undefined;
+      const { roles } = await this.findAdminUser(id, actor);
+      this.assertStudentInfo(
+        roles.some((role) => role.code === RoleCode.Student),
+        { matricule, className, languageSection },
+        // Les comptes créés avant l'ajout du matricule restent modifiables.
+        user.matricule !== null,
+      );
+      user.matricule = matricule ?? null;
+      user.className = className ?? null;
+      user.languageSection = languageSection ?? null;
+    }
+    try {
+      await this.users.save(user);
+    } catch (error) {
+      this.rethrowDuplicateMatricule(error);
+      throw error;
+    }
     return this.findAdminUser(id, actor);
   }
 
@@ -590,6 +658,46 @@ export class UsersService {
         );
       }
       throw error;
+    }
+  }
+
+  /** Un étudiant a toujours un matricule, une classe et une section ; les autres rôles n'en ont jamais. L'import passe aussi par ici. */
+  private assertStudentInfo(
+    isStudent: boolean,
+    info: Pick<CreateUserDto, 'matricule' | 'className' | 'languageSection'>,
+    matriculeRequired = true,
+  ): void {
+    if (!isStudent) {
+      if (info.matricule || info.className || info.languageSection) {
+        throw new BadRequestException(
+          'Le matricule, la classe et la section ne concernent que les étudiants.',
+        );
+      }
+      return;
+    }
+    if (!info.matricule && matriculeRequired) {
+      throw new BadRequestException('Le matricule est obligatoire pour un étudiant.');
+    }
+    if (info.matricule && !/^[A-Z0-9][A-Z0-9/._-]{0,29}$/.test(info.matricule)) {
+      throw new BadRequestException(
+        'Le matricule ne doit contenir que des lettres, des chiffres et / . _ - (30 caractères au plus).',
+      );
+    }
+    if (!info.className) {
+      throw new BadRequestException('La classe est obligatoire pour un étudiant.');
+    }
+    if (info.className.length > 50) {
+      throw new BadRequestException(
+        'La classe ne doit pas dépasser 50 caractères.',
+      );
+    }
+    if (
+      !info.languageSection ||
+      !Object.values(LanguageSection).includes(info.languageSection)
+    ) {
+      throw new BadRequestException(
+        'La section d’un étudiant doit être francophone ou anglophone.',
+      );
     }
   }
 
@@ -675,13 +783,18 @@ export class UsersService {
       lastName: user.lastName,
       avatarUrl: user.avatarUrl,
       status: user.status,
+      matricule: user.matricule ?? null,
+      className: user.className ?? null,
+      languageSection: user.languageSection ?? null,
       school: user.school
         ? { id: user.school.id, name: user.school.name }
         : null,
       roles: [
         ...new Map(
           (user.assignments ?? [])
-            .filter((assignment) => !!assignment.role)
+            .filter(
+              ({ role, schoolId }) => !!role && (!schoolId || schoolId === user.schoolId),
+            )
             .map((assignment) => [
               assignment.role.code,
               { code: assignment.role.code, name: assignment.role.name },

@@ -1,7 +1,9 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import type { ConfigService } from '@nestjs/config';
 import { Repository } from 'typeorm';
 import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { AuditService, type AuditEntry } from './audit.service';
+import type { AuditLog } from './entities/audit-log.entity';
 
 const schoolId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const otherSchoolId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
@@ -46,16 +48,116 @@ function setup(rows: unknown[] = [], total = rows.length) {
   const logs = {
     createQueryBuilder: jest.fn(() => builder),
     insert: jest.fn().mockResolvedValue(undefined),
+    count: jest.fn(),
   };
   const users = { findOne: jest.fn().mockResolvedValue(null) };
   const service = new AuditService(
     logs as unknown as Repository<never>,
     users as unknown as Repository<never>,
+    { get: () => undefined } as unknown as ConfigService,
   );
   return { service, builder, logs, users };
 }
 
+/** Journal signé, gardé en mémoire. */
+function setupSigned(secret: string | undefined = 's'.repeat(32), rows: AuditLog[] = []) {
+  const signed = () => rows.filter((row) => row.sequence !== null);
+  const manager = {
+    query: jest.fn().mockResolvedValue([]),
+    findOne: jest.fn(() => Promise.resolve(signed().at(-1) ?? null)),
+    insert: jest.fn((_entity: unknown, row: AuditLog) => {
+      rows.push(row);
+      return Promise.resolve();
+    }),
+  };
+  const logs = {
+    manager: { transaction: (work: (m: typeof manager) => Promise<void>) => work(manager) },
+    count: jest.fn(() => Promise.resolve(rows.length - signed().length)),
+    find: jest.fn((options: { where: { sequence: { value: number } }; take: number }) =>
+      Promise.resolve(
+        signed()
+          .filter((row) => row.sequence! > options.where.sequence.value)
+          .slice(0, options.take),
+      ),
+    ),
+  };
+  const service = new AuditService(
+    logs as unknown as Repository<never>,
+    { findOne: jest.fn() } as unknown as Repository<never>,
+    { get: () => secret } as unknown as ConfigService,
+  );
+  return { service, rows };
+}
+
+describe('AuditService integrity', () => {
+  const platform = actor({ roles: ['PLATFORM_ADMIN'], schoolId: null });
+
+  async function threeLogs() {
+    const context = setupSigned();
+    for (const action of ['users.create', 'users.update', 'users.delete']) {
+      await context.service.record(entry({ action }));
+    }
+    return context;
+  }
+
+  it('chains every entry to the previous one', async () => {
+    const { service, rows } = await threeLogs();
+    expect(rows.map((row) => row.sequence)).toEqual([1, 2, 3]);
+    expect(rows[1].previousHash).toBe(rows[0].hash);
+    await expect(service.verifyIntegrity(platform)).resolves.toEqual({
+      status: 'INTACT', checked: 3, unsigned: 0, brokenAt: null,
+    });
+  });
+
+  it('checks a log longer than one batch', async () => {
+    const { service } = setupSigned();
+    for (let i = 0; i < 1001; i++) await service.record(entry());
+    await expect(service.verifyIntegrity(platform)).resolves.toMatchObject({
+      status: 'INTACT', checked: 1001,
+    });
+  });
+
+  it('detects a modified entry', async () => {
+    const { service, rows } = await threeLogs();
+    rows[1].actorEmail = 'someone.else@example.test';
+    await expect(service.verifyIntegrity(platform)).resolves.toMatchObject({
+      status: 'ALTERED', checked: 1, brokenAt: { id: rows[1].id },
+    });
+  });
+
+  it('detects a removed entry', async () => {
+    const { service, rows } = await threeLogs();
+    rows.splice(1, 1);
+    await expect(service.verifyIntegrity(platform)).resolves.toMatchObject({
+      status: 'ALTERED', checked: 1, brokenAt: { id: rows[1].id },
+    });
+  });
+
+  it('detects an entry signed with another key', async () => {
+    const { rows } = await threeLogs();
+    const { service } = setupSigned('x'.repeat(32), rows);
+    await expect(service.verifyIntegrity(platform)).resolves.toMatchObject({
+      status: 'ALTERED', checked: 0,
+    });
+  });
+
+  it('is reserved to platform administrators', async () => {
+    const { service } = await threeLogs();
+    await expect(service.verifyIntegrity(actor())).rejects.toBeInstanceOf(ForbiddenException);
+  });
+});
+
 describe('AuditService', () => {
+  it('still logs, unsigned, without a signing key', async () => {
+    const { service, logs } = setup();
+    logs.count = jest.fn().mockResolvedValue(4);
+    await service.record(entry());
+    expect(logs.insert).toHaveBeenCalled();
+    await expect(
+      service.verifyIntegrity(actor({ roles: ['PLATFORM_ADMIN'] })),
+    ).resolves.toEqual({ status: 'DISABLED', checked: 0, unsigned: 4, brokenAt: null });
+  });
+
   it('restricts a school administrator to their own school', async () => {
     const { service, builder } = setup();
     await service.findAll(actor(), { page: 1, limit: 20, schoolId: otherSchoolId });

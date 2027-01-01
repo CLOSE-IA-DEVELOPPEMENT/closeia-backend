@@ -39,12 +39,22 @@ export class EnvironmentVariables {
   @IsString() @IsNotEmpty() AWS_REGION!: string;
   @IsString() @IsNotEmpty() AWS_BUCKET_NAME!: string;
 
+  /** Démon ClamAV qui analyse les fichiers importés. Absent : pas d'antivirus. */
+  @IsOptional() @IsString() CLAMAV_HOST?: string;
+  @IsOptional() @IsInt() @Min(1) @Max(65535) CLAMAV_PORT?: number;
+
   // ==========================================
   // SÉCURITÉ & AUTH
   // ==========================================
   @IsString()
   @MinLength(32, { message: 'JWT_SECRET doit contenir au moins 32 caractères' })
   JWT_SECRET!: string;
+
+  /** Signe le journal d'audit. Ne plus la changer ensuite : les traces déjà signées seraient jugées altérées. */
+  @IsOptional()
+  @IsString()
+  @MinLength(32, { message: 'AUDIT_SECRET doit contenir au moins 32 caractères' })
+  AUDIT_SECRET?: string;
 
   @IsString() @IsNotEmpty() JWT_EXPIRES_IN: string = '8h';
   @IsString() @IsNotEmpty() JWT_REMEMBER_EXPIRES_IN: string = '7d';

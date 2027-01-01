@@ -32,6 +32,8 @@ export class DocumentSource {
   @Column({ type: 'date', nullable: true }) documentDate!: string | null;
   @Column({ type: 'jsonb', default: () => "'[]'::jsonb" }) tags!: string[];
   @Column({ type: 'varchar', length: 20, default: SourceStatus.PENDING }) status!: SourceStatus;
+  /** Raison de l'échec, si le statut est ERROR. */
+  @Column({ type: 'varchar', length: 300, nullable: true }) statusDetail!: string | null;
   @Column({ type: 'varchar', length: 500 }) originalName!: string;
   @Column({ type: 'varchar', length: 255 }) storageKey!: string;
   @Column({ type: 'varchar', length: 100 }) mimeType!: string;
@@ -47,6 +49,9 @@ export class DocumentSource {
     inverseJoinColumn: { name: 'groupId', referencedColumnName: 'id' },
   })
   groups!: Relation<DocumentGroup>[];
+  /** Classes et rôles destinataires. Avec les groupes : un seul critère rempli suffit. */
+  @Column({ type: 'jsonb', default: () => "'[]'::jsonb" }) classNames!: string[];
+  @Column({ type: 'jsonb', default: () => "'[]'::jsonb" }) roleCodes!: string[];
   @Column({ type: 'timestamptz', nullable: true }) deletedAt!: Date | null;
 
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;

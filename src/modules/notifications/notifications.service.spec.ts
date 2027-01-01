@@ -23,7 +23,10 @@ describe('NotificationsService', () => {
       providers: [
         NotificationsService,
         { provide: getRepositoryToken(Notification), useValue: repository },
-        { provide: getRepositoryToken(PushToken), useValue: { find: jest.fn(), upsert: jest.fn(), delete: jest.fn() } },
+        {
+          provide: getRepositoryToken(PushToken),
+          useValue: { find: jest.fn(), upsert: jest.fn(), delete: jest.fn() },
+        },
       ],
     }).compile();
     service = module.get(NotificationsService);
@@ -59,6 +62,7 @@ describe('NotificationsService', () => {
           kind: 'success',
           title: 'Bienvenue',
           message: 'Compte créé',
+          link: null,
           category: 'general',
           createdAt,
           read: false,
