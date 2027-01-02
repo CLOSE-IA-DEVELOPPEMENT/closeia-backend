@@ -27,6 +27,7 @@ import {
   normalizeEmail,
   parseSchoolEmail,
 } from '../schools/school-email';
+import { publicPhotoUrl, uploadedPhotoId } from './profile-photo';
 import { WelcomeEmailService } from './welcome-email.service';
 import { ImportedUserInput, UserImportService } from './user-import.service';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -158,7 +159,7 @@ export class UsersService {
       firstName: user.firstName,
       lastName: user.lastName,
       fullName: `${user.firstName} ${user.lastName}`.trim(),
-      avatarUrl: user.avatarUrl,
+      avatarUrl: publicPhotoUrl(user.avatarUrl),
       roles: assignments.map(({ role }) => ({
         code: role.code,
         name: role.name,
@@ -781,7 +782,7 @@ export class UsersService {
       email: user.email,
       firstName: user.firstName,
       lastName: user.lastName,
-      avatarUrl: user.avatarUrl,
+      avatarUrl: publicPhotoUrl(user.avatarUrl),
       status: user.status,
       matricule: user.matricule ?? null,
       className: user.className ?? null,
@@ -883,7 +884,12 @@ export class UsersService {
       user.googleSub = input.sub;
       changed = true;
     }
-    if (input.avatarUrl && user.avatarUrl !== input.avatarUrl) {
+    // Une photo choisie dans les paramètres passe avant celle de Google.
+    if (
+      input.avatarUrl &&
+      user.avatarUrl !== input.avatarUrl &&
+      !uploadedPhotoId(user.avatarUrl)
+    ) {
       user.avatarUrl = input.avatarUrl;
       changed = true;
     }

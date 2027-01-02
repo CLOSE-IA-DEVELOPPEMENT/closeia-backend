@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { AntivirusInterceptor } from '../../antivirus/antivirus.interceptor';
 import {
   CurrentUser,
   type AuthenticatedUser,
@@ -54,7 +55,10 @@ export class InterventionsController {
 
   /** Photo déjà annotée par l'application mobile. */
   @Post('interventions/:id/photos')
-  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_PHOTO_BYTES, files: 1 } }))
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: MAX_PHOTO_BYTES, files: 1 } }),
+    AntivirusInterceptor,
+  )
   addPhoto(
     @Param('id', ParseUUIDPipe) id: string,
     @UploadedFile() file: Express.Multer.File | undefined,

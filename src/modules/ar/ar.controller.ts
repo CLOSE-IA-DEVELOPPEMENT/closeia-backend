@@ -3,6 +3,7 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Throttle } from '@nestjs/throttler';
+import { AntivirusInterceptor } from '../../antivirus/antivirus.interceptor';
 import { CurrentUser, type AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { Permissions } from '../../common/decorators/permissions.decorator';
 import { ArService } from './ar.service';
@@ -18,7 +19,7 @@ export class ArController {
   // L'analyse coûte un appel au modèle : 10 photos par minute et par utilisateur suffisent.
   @Post('analyze')
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
-  @UseInterceptors(imageUpload)
+  @UseInterceptors(imageUpload, AntivirusInterceptor)
   analyze(
     @UploadedFile() image: Express.Multer.File | undefined,
     @Body() body: { question?: string; language?: string },

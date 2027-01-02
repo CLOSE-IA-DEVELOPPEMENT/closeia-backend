@@ -8,6 +8,8 @@ export const AUDIT_ACTION_LABELS: Readonly<Record<string, string>> = {
   'auth.school_switch': 'Changement d’établissement actif',
   'auth.password_change': 'Changement de mot de passe',
   'auth.profile_update': 'Modification du profil',
+  'auth.photo_update': 'Changement de la photo de profil',
+  'auth.photo_delete': 'Retrait de la photo de profil',
   'users.create': 'Création d’un utilisateur',
   'users.import': 'Import d’utilisateurs',
   'users.update': 'Modification d’un utilisateur',
@@ -51,6 +53,7 @@ export const AUDIT_ACTION_LABELS: Readonly<Record<string, string>> = {
   'reports.handle': 'Traitement d’un signalement',
   'ai_models.change': 'Changement du modèle d’IA',
   'reports.dismiss': 'Suppression d’un signalement',
+  'files.infected': 'Fichier infecté bloqué',
   'audit.export': 'Export du journal d’audit',
   'dashboard.export': 'Export du tableau de bord',
 };

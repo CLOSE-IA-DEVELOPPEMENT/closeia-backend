@@ -21,6 +21,8 @@ export const AUDITED_ROUTES: Readonly<Record<string, AuditedRoute>> = {
   'PUT /auth/school': { action: 'auth.school_switch', resourceType: 'session' },
   'PATCH /auth/password': { action: 'auth.password_change', resourceType: 'account' },
   'PATCH /auth/profile': { action: 'auth.profile_update', resourceType: 'account' },
+  'POST /auth/profile/photo': { action: 'auth.photo_update', resourceType: 'account' },
+  'DELETE /auth/profile/photo': { action: 'auth.photo_delete', resourceType: 'account' },
   'POST /auth/users/:id/access-email': { action: 'users.access_email', resourceType: 'user' },
 
   'POST /users': { action: 'users.create', resourceType: 'user' },
@@ -75,8 +77,12 @@ export const AUDITED_ROUTES: Readonly<Record<string, AuditedRoute>> = {
   'GET /dashboard/export': { action: 'dashboard.export', resourceType: 'dashboard' },
 };
 
+/** Trace écrite par InfectedFileInterceptor, quelle que soit la route qui a reçu le fichier. */
+export const INFECTED_FILE_ACTION = 'files.infected';
+
 export const AUDIT_ACTIONS: readonly string[] = [
   ...new Set(Object.values(AUDITED_ROUTES).map((route) => route.action)),
+  INFECTED_FILE_ACTION,
 ];
 
 export const findAuditedRoute = (

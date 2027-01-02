@@ -23,6 +23,7 @@ import { AiModelsModule } from './modules/ai-models/ai-models.module';
 import { ReferencesModule } from './modules/references/references.module';
 import { EquipmentsModule } from './modules/equipments/equipments.module';
 import { ArModule } from './modules/ar/ar.module';
+import { AntivirusModule } from './antivirus/antivirus.module';
 import { AuditModule } from './modules/audit/audit.module';
 import { SearchModule } from './modules/search/search.module';
 
@@ -42,6 +43,7 @@ import { SearchModule } from './modules/search/search.module';
       }),
     }),
     StorageModule, // <-- Ajouté
+    AntivirusModule,
     SchoolsModule,
     EtablissementsModule,
     RolesModule,

@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { Observable, tap } from 'rxjs';
+import { InfectedFileException } from '../../antivirus/antivirus.service';
 import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { type AuditedRoute, findAuditedRoute } from './audit.catalog';
 import { type AuditEntry, AuditService } from './audit.service';
@@ -42,6 +43,8 @@ export class AuditInterceptor implements NestInterceptor {
           void this.audit.record(this.buildEntry(req, route, status, result));
         },
         error: (error: unknown) => {
+          // InfectedFileInterceptor écrit une trace plus précise.
+          if (error instanceof InfectedFileException) return;
           const status =
             error instanceof HttpException
               ? error.getStatus()

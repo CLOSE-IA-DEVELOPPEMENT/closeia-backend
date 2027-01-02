@@ -3,6 +3,7 @@ import {
   StreamableFile, UploadedFile, UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { AntivirusInterceptor } from '../../antivirus/antivirus.interceptor';
 import { CurrentUser, type AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { Permissions } from '../../common/decorators/permissions.decorator';
 import { CreateGroupDto } from './dto/create-group.dto';
@@ -81,7 +82,7 @@ export class GroupsController {
   @Permissions('groups.write')
   @UseInterceptors(FileInterceptor('file', {
     limits: { fileSize: 5 * 1024 * 1024, files: 1 },
-  }))
+  }), AntivirusInterceptor)
   importMembers(
     @Param('id', ParseUUIDPipe) id: string,
     @UploadedFile() file: Express.Multer.File,
