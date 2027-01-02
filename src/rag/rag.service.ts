@@ -2,6 +2,7 @@ import {
   Injectable,
   Logger,
   ServiceUnavailableException,
+  UnprocessableEntityException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
@@ -24,6 +25,17 @@ export type ScanAnalysis = {
   image: { width: number; height: number };
   highlights: ScanHighlight[];
   model: string;
+};
+
+/** Page d'un document (image PNG) avec le passage cité entouré. */
+export type LocatedPassage = {
+  image: Buffer;
+  // Nombre de zones entourées : 0 = passage non retrouvé dans la page.
+  count: number;
+  page: number;
+  pageCount: number;
+  // Hauteur (0 à 1) du premier passage entouré.
+  focusY: number;
 };
 
 export type RagChatEvent =
@@ -300,6 +312,59 @@ export class RagService {
       throw new ServiceUnavailableException("L'analyse de la photo a échoué.");
     }
     return (await response.json()) as ScanAnalysis;
+  }
+
+  /** Dessine la page demandée et y entoure le passage cité. */
+  async locate(params: {
+    file: Pick<Express.Multer.File, 'buffer' | 'mimetype' | 'originalname'>;
+    page: number;
+    excerpt: string;
+  }): Promise<LocatedPassage> {
+    const body = new FormData();
+    body.append('page', String(params.page));
+    body.append('excerpt', params.excerpt);
+    body.append(
+      'file',
+      new Blob([new Uint8Array(params.file.buffer)], { type: params.file.mimetype }),
+      params.file.originalname,
+    );
+
+    const headers: Record<string, string> = {};
+    if (this.ragApiKey) headers['X-RAG-API-Key'] = this.ragApiKey;
+    let response: Response;
+    let image: Buffer;
+    try {
+      response = await fetch(`${this.ragUrl}/v1/rag/locate`, {
+        method: 'POST',
+        headers,
+        body,
+        signal: AbortSignal.timeout(40_000),
+      });
+      image = Buffer.from(await response.arrayBuffer());
+    } catch (error) {
+      this.logger.warn(
+        `Repérage RAG indisponible: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      throw new ServiceUnavailableException('Le repérage du passage est indisponible.');
+    }
+    if (!response.ok) {
+      this.logger.warn(`Repérage RAG refusé (${response.status}): ${image.toString('utf8', 0, 300)}`);
+      if (response.status === 415 || response.status === 422) {
+        throw new UnprocessableEntityException('Le passage ne peut pas être repéré dans ce document.');
+      }
+      throw new ServiceUnavailableException('Le repérage du passage est indisponible.');
+    }
+    const header = (name: string, fallback: number): number => {
+      const value = Number(response.headers.get(name) ?? fallback);
+      return Number.isFinite(value) ? value : fallback;
+    };
+    return {
+      image,
+      count: header('x-highlight-count', 0),
+      page: header('x-page', params.page),
+      pageCount: header('x-page-count', 1),
+      focusY: header('x-highlight-y', 0),
+    };
   }
 
   async ingest(params: {
