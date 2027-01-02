@@ -30,6 +30,13 @@ export class ArPlace {
   @Column({ type: 'int', default: 0 })
   floor!: number;
 
+  // Taille de la salle en mètres (est-ouest et nord-sud), pour la dessiner sur la carte du portail.
+  @Column({ type: 'double precision', nullable: true })
+  width!: number | null;
+
+  @Column({ type: 'double precision', nullable: true })
+  depth!: number | null;
+
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt!: Date;
 }

@@ -5,6 +5,7 @@ import { Repository } from 'typeorm';
 import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { RagService, type ScanAnalysis } from '../../rag/rag.service';
 import { CreatePlaceDto } from './dto/create-place.dto';
+import { UpdatePlaceDto } from './dto/update-place.dto';
 import { ArPlace } from './entities/ar-place.entity';
 
 /** Contenu des QR codes de lieu ; l’application mobile reconnaît ce préfixe. */
@@ -12,6 +13,10 @@ export const PLACE_QR_PREFIX = 'closeia://place/';
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+
+/** Une salle se dessine avec ses deux côtés, ou pas du tout. */
+const roomSize = (width?: number | null, depth?: number | null) =>
+  width && depth ? { width, depth } : { width: null, depth: null };
 
 @Injectable()
 export class ArService {
@@ -51,8 +56,23 @@ export class ArService {
         x: dto.x,
         y: dto.y,
         floor: dto.floor ?? 0,
+        ...roomSize(dto.width, dto.depth),
       }),
     );
+  }
+
+  /** Seuls les champs envoyés changent. */
+  async updatePlace(id: string, dto: UpdatePlaceDto, actor: AuthenticatedUser): Promise<ArPlace> {
+    const place = await this.findOwnPlace(id, actor);
+    place.name = dto.name?.trim() ?? place.name;
+    place.description = dto.description?.trim() ?? place.description;
+    place.x = dto.x ?? place.x;
+    place.y = dto.y ?? place.y;
+    place.floor = dto.floor ?? place.floor;
+    if (dto.width !== undefined || dto.depth !== undefined) {
+      Object.assign(place, roomSize(dto.width, dto.depth));
+    }
+    return this.places.save(place);
   }
 
   async placeQr(id: string, actor: AuthenticatedUser): Promise<string> {

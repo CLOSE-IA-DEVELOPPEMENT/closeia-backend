@@ -68,6 +68,7 @@ export const AUDITED_ROUTES: Readonly<Record<string, AuditedRoute>> = {
   'DELETE /equipments/:id': { action: 'equipments.delete', resourceType: 'equipment' },
   'POST /interventions/:id/complete': { action: 'interventions.complete', resourceType: 'intervention' },
   'POST /ar/places': { action: 'ar_places.create', resourceType: 'ar_place' },
+  'PATCH /ar/places/:id': { action: 'ar_places.update', resourceType: 'ar_place' },
   'DELETE /ar/places/:id': { action: 'ar_places.delete', resourceType: 'ar_place' },
 
   'PATCH /admin/conversations/reports/:id': { action: 'reports.handle', resourceType: 'report' },

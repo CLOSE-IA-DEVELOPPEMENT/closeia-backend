@@ -49,6 +49,7 @@ export const AUDIT_ACTION_LABELS: Readonly<Record<string, string>> = {
   'equipments.delete': 'Suppression d’un équipement',
   'interventions.complete': 'Intervention terminée',
   'ar_places.create': 'Création d’un lieu AR',
+  'ar_places.update': 'Modification d’un lieu AR',
   'ar_places.delete': 'Suppression d’un lieu AR',
   'reports.handle': 'Traitement d’un signalement',
   'ai_models.change': 'Changement du modèle d’IA',
