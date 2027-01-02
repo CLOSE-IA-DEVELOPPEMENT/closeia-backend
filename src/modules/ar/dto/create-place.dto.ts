@@ -30,4 +30,17 @@ export class CreatePlaceDto {
   @Min(-10)
   @Max(100)
   floor?: number;
+
+  /** Taille de la salle en mètres, facultative. */
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  @Max(500)
+  width?: number | null;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  @Max(500)
+  depth?: number | null;
 }

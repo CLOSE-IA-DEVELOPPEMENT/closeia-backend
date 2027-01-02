@@ -1,5 +1,5 @@
 import {
-  Body, Controller, Delete, Get, Header, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, UploadedFile, UseInterceptors,
+  Body, Controller, Delete, Get, Header, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, UploadedFile, UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Throttle } from '@nestjs/throttler';
@@ -8,6 +8,7 @@ import { CurrentUser, type AuthenticatedUser } from '../../common/decorators/cur
 import { Permissions } from '../../common/decorators/permissions.decorator';
 import { ArService } from './ar.service';
 import { CreatePlaceDto } from './dto/create-place.dto';
+import { UpdatePlaceDto } from './dto/update-place.dto';
 
 const imageUpload = FileInterceptor('image', { limits: { fileSize: 10 * 1024 * 1024, files: 1 } });
 
@@ -39,6 +40,16 @@ export class ArController {
   @Permissions('spaces.write')
   createPlace(@Body() dto: CreatePlaceDto, @CurrentUser() actor: AuthenticatedUser) {
     return this.ar.createPlace(dto, actor);
+  }
+
+  @Patch('places/:id')
+  @Permissions('spaces.write')
+  updatePlace(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdatePlaceDto,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.ar.updatePlace(id, dto, actor);
   }
 
   // Étiquette à imprimer et à coller devant le lieu.
