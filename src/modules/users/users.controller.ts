@@ -15,6 +15,8 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Throttle } from '@nestjs/throttler';
+import { AntivirusInterceptor } from '../../antivirus/antivirus.interceptor';
+import { ProfilePhotoService } from './profile-photo.service';
 import {
   CurrentUser,
   type AuthenticatedUser,
@@ -30,7 +32,10 @@ import { UsersService } from './users.service';
 @Controller('users')
 @Permissions('users.read')
 export class UsersController {
-  constructor(private readonly users: UsersService) {}
+  constructor(
+    private readonly users: UsersService,
+    private readonly photos: ProfilePhotoService,
+  ) {}
 
   @Get('roles')
   @Permissions('users.write')
@@ -44,6 +49,7 @@ export class UsersController {
     FileInterceptor('file', {
       limits: { fileSize: 5 * 1024 * 1024, files: 1 },
     }),
+    AntivirusInterceptor,
   )
   import(
     @UploadedFile() file: Express.Multer.File,
@@ -109,10 +115,12 @@ export class UsersController {
   @Delete(':id')
   @Permissions('users.write')
   @HttpCode(HttpStatus.NO_CONTENT)
-  remove(
+  async remove(
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() actor: AuthenticatedUser,
-  ) {
-    return this.users.removeAdminUser(id, actor);
+  ): Promise<void> {
+    const user = await this.users.findById(id);
+    await this.users.removeAdminUser(id, actor);
+    await this.photos.discard(user?.avatarUrl);
   }
 }

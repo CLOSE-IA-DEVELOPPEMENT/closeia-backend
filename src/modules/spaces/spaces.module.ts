@@ -1,6 +1,5 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { AntivirusModule } from '../../antivirus/antivirus.module';
 import { StorageModule } from '../../storage/storage.module';
 import { DocumentGroup } from '../groups/entities/document-group.entity';
 import { NotificationsModule } from '../notifications/notifications.module';
@@ -17,7 +16,6 @@ import { RagModule } from '../../rag/rag.module';
     TypeOrmModule.forFeature([DocumentSpace, DocumentSource, DocumentGroup, School, User]),
     StorageModule,
     RagModule,
-    AntivirusModule,
     NotificationsModule,
   ],
   controllers: [SpacesController],

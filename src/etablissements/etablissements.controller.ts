@@ -16,6 +16,7 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { memoryStorage } from 'multer';
+import { AntivirusInterceptor } from '../antivirus/antivirus.interceptor';
 import { Permissions } from '../common/decorators/permissions.decorator';
 import { CreateEtablissementDto } from './dto/create-etablissement.dto';
 import { QueryEtablissementDto } from './dto/query-etablissement.dto';
@@ -71,7 +72,7 @@ export class EtablissementsController {
 
   @Post(':id/logo')
   @Permissions('schools.write')
-  @UseInterceptors(FileInterceptor('logo', LOGO_OPTIONS))
+  @UseInterceptors(FileInterceptor('logo', LOGO_OPTIONS), AntivirusInterceptor)
   uploadLogo(@Param('id', ParseUUIDPipe) id: string, @UploadedFile() file: Express.Multer.File) {
     return this.service.uploadLogo(id, file);
   }
@@ -88,4 +89,4 @@ export class EtablissementsController {
   async remove(@Param('id', ParseUUIDPipe) id: string) {
     await this.service.remove(id);
   }
-}
+}

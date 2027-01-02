@@ -9,6 +9,13 @@ import { ConfigService } from '@nestjs/config';
 
 const TIMEOUT_MS = 60_000;
 
+/** Fichier infecté : l'erreur est repérée par InfectedFileInterceptor, qui prévient les administrateurs. */
+export class InfectedFileException extends BadRequestException {
+  constructor() {
+    super('Ce fichier contient un virus ou un programme dangereux. Il n’a pas été importé.');
+  }
+}
+
 /**
  * Analyse les fichiers avec ClamAV (commande INSTREAM du démon clamd).
  * Sans CLAMAV_HOST, l'analyse est désactivée. Avec, un fichier non analysé est refusé.
@@ -38,9 +45,7 @@ export class AntivirusService {
     }
     if (reply.endsWith(' FOUND')) {
       this.logger.warn(`Fichier refusé par l’antivirus : ${reply}`);
-      throw new BadRequestException(
-        'Ce fichier contient un virus ou un programme dangereux. Il n’a pas été importé.',
-      );
+      throw new InfectedFileException();
     }
     if (!reply.endsWith(' OK')) {
       this.logger.error(`Réponse inattendue de l’antivirus : ${reply}`);

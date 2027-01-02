@@ -16,6 +16,7 @@ import type { AuthenticatedUser } from '../../common/decorators/current-user.dec
 import type { RequestMeta } from '../../common/decorators/request-meta.decorator';
 import { SchoolsService } from '../schools/schools.service';
 import { UsersService } from '../users/users.service';
+import { publicPhotoUrl } from '../users/profile-photo';
 import { RolesService, UserAccess } from '../roles/roles.service';
 import { User, UserStatus } from '../users/entities/user.entity';
 import {
@@ -455,7 +456,7 @@ export class AuthService {
       id: user.id,
       email: user.email,
       fullName: `${user.firstName} ${user.lastName}`.trim(),
-      avatarUrl: user.avatarUrl ?? undefined,
+      avatarUrl: publicPhotoUrl(user.avatarUrl) ?? undefined,
       roles: access.roles,
       permissions: access.permissions,
       documentScopes: access.documentScopes,
