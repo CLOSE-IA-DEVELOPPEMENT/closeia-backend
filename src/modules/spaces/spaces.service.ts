@@ -31,7 +31,7 @@ import {
 } from './entities/document-source.entity';
 import { DocumentSpace, SpacePrivacy } from './entities/document-space.entity';
 import { AntivirusService } from '../../antivirus/antivirus.service';
-import { RagService, type RagIngestResult } from '../../rag/rag.service';
+import { RagService, type LocatedPassage, type RagIngestResult } from '../../rag/rag.service';
 import {
   NotificationsService,
   type NotificationInput,
@@ -588,6 +588,39 @@ export class SpacesService {
     version: number | undefined,
     actor: AuthenticatedUser,
   ) {
+    const source = await this.readableVersion(spaceId, sourceId, version, actor);
+    return {
+      url: await this.storage.getFileUrl(source.storageKey),
+      expiresIn: 3600,
+    };
+  }
+
+  /** Page citée par l'assistant, avec le passage entouré. Mêmes droits que le téléchargement. */
+  async locate(
+    spaceId: string,
+    sourceId: string,
+    passage: { version?: number; page: number; excerpt: string },
+    actor: AuthenticatedUser,
+  ): Promise<LocatedPassage> {
+    const source = await this.readableVersion(spaceId, sourceId, passage.version, actor);
+    return this.rag.locate({
+      file: {
+        buffer: await this.storage.download(source.storageKey),
+        mimetype: source.mimeType,
+        originalname: source.originalName,
+      },
+      page: passage.page,
+      excerpt: passage.excerpt,
+    });
+  }
+
+  /** Version demandée (ou actuelle) d'une source, si l'utilisateur a le droit de la lire. */
+  private async readableVersion(
+    spaceId: string,
+    sourceId: string,
+    version: number | undefined,
+    actor: AuthenticatedUser,
+  ): Promise<DocumentSource> {
     const space = await this.findReadableSpace(spaceId, actor);
     const requested = await this.sources.findOne({
       where: { id: sourceId, spaceId, deletedAt: IsNull() },
@@ -606,10 +639,7 @@ export class SpacesService {
     if (!this.canReadSource(source, space, await this.reader(actor))) {
       throw new NotFoundException('Version de source introuvable.');
     }
-    return {
-      url: await this.storage.getFileUrl(source.storageKey),
-      expiresIn: 3600,
-    };
+    return source;
   }
 
   private async findReadableSpace(

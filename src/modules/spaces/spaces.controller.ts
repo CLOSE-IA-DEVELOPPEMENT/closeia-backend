@@ -1,11 +1,14 @@
 import {
   Body, Controller, Delete, Get, HttpCode, Param, ParseIntPipe, ParseUUIDPipe, Patch, Post, Query,
-  UploadedFile, UseInterceptors,
+  Res, StreamableFile, UploadedFile, UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { Throttle } from '@nestjs/throttler';
+import type { Response } from 'express';
 import { CurrentUser, type AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { Permissions } from '../../common/decorators/permissions.decorator';
 import { CreateSpaceDto } from './dto/create-space.dto';
+import { LocatePassageDto } from './dto/locate-passage.dto';
 import { SourceMetadataDto } from './dto/source-metadata.dto';
 import { UpdateSpaceDto } from './dto/update-space.dto';
 import { SpacesService } from './spaces.service';
@@ -137,5 +140,26 @@ export class SpacesController {
     @CurrentUser() actor: AuthenticatedUser,
   ) {
     return this.spaces.download(spaceId, sourceId, version, actor);
+  }
+
+  /** Image de la page citée, avec le passage entouré (« Voir la preuve » sur le mobile). */
+  @Get(':spaceId/sources/:sourceId/locate')
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  async locate(
+    @Param('spaceId', ParseUUIDPipe) spaceId: string,
+    @Param('sourceId', ParseUUIDPipe) sourceId: string,
+    @Query() { q, page, version }: LocatePassageDto,
+    @CurrentUser() actor: AuthenticatedUser,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<StreamableFile> {
+    const located = await this.spaces.locate(spaceId, sourceId, { excerpt: q, page, version }, actor);
+    response.set({
+      'Cache-Control': 'private, no-store',
+      'X-Highlight-Count': String(located.count),
+      'X-Page': String(located.page),
+      'X-Page-Count': String(located.pageCount),
+      'X-Highlight-Y': String(located.focusY),
+    });
+    return new StreamableFile(located.image, { type: 'image/png' });
   }
 }

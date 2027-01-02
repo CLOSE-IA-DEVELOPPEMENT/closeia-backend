@@ -54,6 +54,7 @@ describe('SpacesService access control', () => {
       upload: jest.fn(),
       delete: jest.fn(),
       getFileUrl: jest.fn(),
+      download: jest.fn().mockResolvedValue(Buffer.from('%PDF-')),
     };
     const dataSource = {
       getRepository: () => ({
@@ -70,6 +71,7 @@ describe('SpacesService access control', () => {
     const rag = {
       ingest: jest.fn().mockResolvedValue({ indexed: true }),
       deactivate: jest.fn().mockResolvedValue(true),
+      locate: jest.fn().mockResolvedValue({ image: Buffer.from('png'), count: 1, page: 2, pageCount: 3, focusY: 0.4 }),
     };
     const antivirus = { assertClean: jest.fn() };
     const notifications = { notifyAdmins: jest.fn(), createForUser: jest.fn() };
@@ -84,7 +86,7 @@ describe('SpacesService access control', () => {
       antivirus as unknown as AntivirusService,
       notifications as unknown as NotificationsService,
     );
-    return { service, storage };
+    return { service, storage, rag, sourcesRepository };
   }
 
   it('only returns ungrouped school sources and sources assigned to the member', async () => {
@@ -104,6 +106,33 @@ describe('SpacesService access control', () => {
       'public-source',
       'member-source',
     ]);
+  });
+
+  it('locates a cited passage in the requested version', async () => {
+    const { service, storage, rag, sourcesRepository } = makeService({}, [{ id: 'source-1', groups: [] }]);
+    sourcesRepository.findOne.mockResolvedValue({
+      id: 'source-1', sourceKey: 'key-1', storageKey: 'stored/v2', mimeType: 'application/pdf', originalName: 'cours.pdf', groups: [],
+    });
+
+    const located = await service.locate('space-1', 'source-1', { version: 2, page: 2, excerpt: 'passage' }, actor);
+
+    expect(located.count).toBe(1);
+    expect(sourcesRepository.findOne.mock.calls[1]).toMatchObject([{ where: { sourceKey: 'key-1', version: 2 } }]);
+    expect(storage.download).toHaveBeenCalledWith('stored/v2');
+    expect(rag.locate).toHaveBeenCalledWith(expect.objectContaining({ page: 2, excerpt: 'passage' }));
+  });
+
+  it('never reads the file when the source is reserved for another group', async () => {
+    const { service, storage, rag, sourcesRepository } = makeService({}, [{ id: 'public', groups: [] }], [groupId]);
+    sourcesRepository.findOne.mockResolvedValue({
+      id: 'source-1', sourceKey: 'key-1', storageKey: 'stored/v1', groups: [{ id: 'group-2' }],
+    });
+
+    await expect(
+      service.locate('space-1', 'source-1', { page: 1, excerpt: 'passage' }, actor),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(storage.download).not.toHaveBeenCalled();
+    expect(rag.locate).not.toHaveBeenCalled();
   });
 
   it('does not expose a private space to another school member', async () => {
